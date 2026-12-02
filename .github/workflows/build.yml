@@ -91,8 +91,8 @@ jobs:
               android:viewportWidth="108"
               android:viewportHeight="108">
               <path android:fillColor="#2A0F4D" android:pathData="M0,0h108v108h-108z" />
-              <path android:fillColor="#FF7A18" android:pathData="M28,46a26,26 0 1,0 52,0a26,26 0 1,0 -52,0z" />
-              <path android:fillColor="#FFD36B" android:pathData="M38,46a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z" />
+              <path android:fillColor="#FF7A18" android:pathData="M28,20h52v52h-52z" />
+              <path android:fillColor="#FFD36B" android:pathData="M38,30h32v32h-32z" />
               <path android:fillColor="#07121F" android:pathData="M0,60h14v-14h10v22h12v-18h12v26h10v-12h14v24h36V108H0z" />
               <path android:fillColor="#2B2B2B" android:pathData="M30,108L78,108L62,88L46,88Z" />
               <path android:fillColor="#FFD84A" android:pathData="M53,108h2v-20h-2z" />
@@ -202,7 +202,8 @@ jobs:
               float ox, oy;
               int sw = 1280, sh = 720;
               float u;
-              Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              Paint p = new Paint();
+              Typeface MONO_B = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
               DashPathEffect dash = new DashPathEffect(new float[]{22f, 22f}, 0f);
               Thread th;
               volatile boolean running;
@@ -249,7 +250,7 @@ jobs:
                       Canvas c = null;
                       try {
                           c = holder.lockCanvas();
-                          if (c != null) draw(c);
+                          if (c != null) render(c);
                       } finally {
                           if (c != null) holder.unlockCanvasAndPost(c);
                       }
@@ -910,11 +911,11 @@ jobs:
                   p.setTextSize(size);
                   p.setColor(col);
                   p.setTextAlign(a);
-                  p.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                  p.setTypeface(bold ? MONO_B : Typeface.MONOSPACE);
                   c.drawText(s, x, y, p);
               }
 
-              void draw(Canvas c) {
+              void render(Canvas c) {
                   int vw = c.getWidth(), vh = c.getHeight();
                   sw = vw;
                   sh = vh;
@@ -943,8 +944,13 @@ jobs:
                           int h = hash(gx, gy + 5);
                           float wy = gy * 150f + 20f + (h % 110);
                           if (Math.abs(wy - 1500f) < 90f) continue;
-                          if (h % 3 == 0) { p.setColor(0xFF6B8E4E); c.drawCircle(wx + (h >> 5) % 50, wy, 14f, p); }
-                          else if (h % 3 == 1) { p.setColor(0xFF8A6A45); c.drawCircle(wx, wy, 8f, p); }
+                          if (h % 3 == 0) {
+                              float tx0 = wx + (h >> 5) % 50;
+                              p.setColor(0xFF5B3A1E); c.drawRect(tx0 - 3, wy - 3, tx0 + 3, wy + 9, p);
+                              p.setColor(0xFF6B8E4E); c.drawRect(tx0 - 12, wy - 18, tx0 + 12, wy + 2, p);
+                              p.setColor(0xFF84A85F); c.drawRect(tx0 - 6, wy - 24, tx0 + 6, wy - 14, p);
+                          }
+                          else if (h % 3 == 1) { p.setColor(0xFF8A6A45); c.drawRect(wx - 8, wy - 8, wx + 8, wy + 8, p); p.setColor(0xFFA88A62); c.drawRect(wx - 8, wy - 8, wx, wy, p); }
                       }
                   }
                   // highway
@@ -972,9 +978,11 @@ jobs:
                               if (t == 0) {
                                   p.setColor(0xFF4C9A58);
                                   c.drawRect(bx + 60, by + 60, bx + 240, by + 240, p);
+                                  p.setColor(0xFF5BAA66);
+                                  for (int qi = 0; qi < 6; qi++) for (int qj = 0; qj < 6; qj++) if (((qi + qj) & 1) == 0) c.drawRect(bx + 60 + qi * 30, by + 60 + qj * 30, bx + 90 + qi * 30, by + 90 + qj * 30, p);
                                   p.setColor(0xFF2F7A3E);
-                                  c.drawCircle(bx + 110, by + 120, 14, p);
-                                  c.drawCircle(bx + 190, by + 180, 16, p);
+                                  c.drawRect(bx + 96, by + 106, bx + 124, by + 134, p);
+                                  c.drawRect(bx + 174, by + 164, bx + 206, by + 196, p);
                               } else {
                                   int bc = (hash(ct * 31 + ci, ri + 977) >> 8) % 6;
                                   float off = t * 5f;
@@ -984,6 +992,8 @@ jobs:
                                   c.drawRect(bx + 75, by + 75, bx + 225, by + 225, p);
                                   p.setColor(0x33000000);
                                   c.drawRect(bx + 95, by + 95, bx + 205, by + 205, p);
+                                  p.setColor(0x55FFFFFF);
+                                  for (int wi = 0; wi < 5; wi++) for (int wj = 0; wj < 5; wj++) c.drawRect(bx + 82 + wi * 28, by + 82 + wj * 28, bx + 94 + wi * 28, by + 94 + wj * 28, p);
                               }
                           }
                       }
@@ -1009,15 +1019,15 @@ jobs:
                   if (mType < 0) {
                       for (int i = 0; i < 3; i++) {
                           p.setColor(0x99FFD60A);
-                          c.drawCircle(jobs[i][0], jobs[i][1], 30f * pulse, p);
+                          c.drawRect(jobs[i][0] - 30f * pulse, jobs[i][1] - 30f * pulse, jobs[i][0] + 30f * pulse, jobs[i][1] + 30f * pulse, p);
                           p.setColor(0xFFFFD60A);
-                          c.drawCircle(jobs[i][0], jobs[i][1], 14f, p);
+                          c.drawRect(jobs[i][0] - 14f, jobs[i][1] - 14f, jobs[i][0] + 14f, jobs[i][1] + 14f, p);
                       }
                   } else {
                       p.setColor(0x9900E676);
-                      c.drawCircle(mx, my, 36f * pulse, p);
+                      c.drawRect(mx - 36f * pulse, my - 36f * pulse, mx + 36f * pulse, my + 36f * pulse, p);
                       p.setColor(0xFF00E676);
-                      c.drawCircle(mx, my, 16f, p);
+                      c.drawRect(mx - 16f, my - 16f, mx + 16f, my + 16f, p);
                   }
                   // entities
                   for (E e : ents) {
@@ -1025,28 +1035,33 @@ jobs:
                       if (e.x < x0 - 60 || e.x > x1 + 60 || e.y < y0 - 60 || e.y > y1 + 60) continue;
                       if (e.kind == 2) {
                           p.setColor(e.color);
-                          c.drawCircle(e.x, e.y, 6f, p);
+                          c.drawRect(e.x - 5f, e.y - 6f, e.x + 5f, e.y + 6f, p);
+                          p.setColor(0xFFD9A066);
+                          c.drawRect(e.x - 3f, e.y - 3f, e.x + 3f, e.y + 3f, p);
                       } else {
                           drawCar(c, e);
                       }
                   }
                   if (car == null) {
                       p.setColor(0xFFFFFFFF);
-                      c.drawCircle(px, py, 9f, p);
-                      p.setColor(0xFFE63946);
-                      c.drawCircle(px + cs(pang) * 5f, py + sn(pang) * 5f, 5f, p);
-                      p.setColor(0xFF222222);
-                      p.setStyle(Paint.Style.STROKE);
-                      p.setStrokeWidth(3f);
-                      c.drawLine(px, py, px + cs(pang) * 18f, py + sn(pang) * 18f, p);
-                      p.setStyle(Paint.Style.FILL);
+                      c.save();
+                      c.translate(px, py);
+                      c.rotate((float) Math.toDegrees(pang));
+                      p.setColor(0xFF3A86FF); c.drawRect(-5f, -8f, 5f, 8f, p);
+                      p.setColor(0xFFD9A066); c.drawRect(-4f, -4f, 4f, 4f, p);
+                      p.setColor(0xFF3A3A3A); c.drawRect(5f, 1f, 16f, 5f, p);
+                      p.setColor(0xFFE63946); c.drawRect(-5f, -8f, -2f, -5f, p);
+                      c.restore();
                   }
                   p.setColor(0xFFFFF176);
-                  for (float[] b : bullets) c.drawCircle(b[0], b[1], 3f, p);
+                  for (float[] b : bullets) c.drawRect(b[0] - 3f, b[1] - 3f, b[0] + 3f, b[1] + 3f, p);
                   for (float[] f : fx) {
                       int al = (int) (200 * Math.max(0f, 1f - f[2] / 0.7f));
                       p.setColor((al << 24) | 0xFF7A18);
-                      c.drawCircle(f[0], f[1], 10f + f[2] * 90f, p);
+                      float rr = 8f + f[2] * 70f;
+                      c.drawRect(f[0] - rr, f[1] - rr, f[0] + rr, f[1] + rr, p);
+                      p.setColor((al << 24) | 0xFFD36B);
+                      c.drawRect(f[0] - rr * 0.5f, f[1] - rr * 0.5f, f[0] + rr * 0.5f, f[1] + rr * 0.5f, p);
                   }
                   c.restore();
                   // night
@@ -1075,9 +1090,12 @@ jobs:
                   c.rotate((float) Math.toDegrees(e.ang));
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(0x55000000);
-                  c.drawRoundRect(-21f, -9f, 24f, 14f, 5f, 5f, p);
+                  c.drawRect(-21f, -9f, 24f, 14f, p);
                   p.setColor(e.color);
-                  c.drawRoundRect(-22f, -11f, 22f, 11f, 5f, 5f, p);
+                  c.drawRect(-22f, -11f, 22f, 11f, p);
+                  p.setColor(0xFF111111);
+                  c.drawRect(-18f, -13f, -8f, -9f, p); c.drawRect(8f, -13f, 18f, -9f, p);
+                  c.drawRect(-18f, 9f, -8f, 13f, p); c.drawRect(8f, 9f, 18f, 13f, p);
                   p.setColor(0xCC9FD3FF);
                   c.drawRect(2f, -8f, 12f, 8f, p);
                   p.setColor(0x55000000);
@@ -1092,7 +1110,8 @@ jobs:
 
               void dot(Canvas c, float mx0, float my0, float mw, float mh, float x, float y, float r, int col) {
                   p.setColor(col);
-                  c.drawCircle(mx0 + x / WW * mw, my0 + y / WH * mh, r, p);
+                  float dxx = mx0 + x / WW * mw, dyy = my0 + y / WH * mh;
+                  c.drawRect(dxx - r, dyy - r, dxx + r, dyy + r, p);
               }
 
               void drawHud(Canvas c, int vw, int vh, float hours) {
@@ -1135,7 +1154,7 @@ jobs:
                       boolean on = i < wanted;
                       boolean fl = on && ((int) (gameT * 4f) % 2 == 0) && evadeT > 0.1f;
                       p.setColor(on ? (fl ? 0xFFFFFFFF : 0xFFFFD60A) : 0x55FFFFFF);
-                      c.drawCircle(vw - 26f * u - i * 24f * u, 54f * u, 8f * u, p);
+                      c.drawRect(vw - 34f * u - i * 24f * u, 46f * u, vw - 18f * u - i * 24f * u, 62f * u, p);
                   }
                   // clock + place
                   int hh = (int) hours, mm = (int) ((hours - hh) * 60f);
@@ -1160,10 +1179,10 @@ jobs:
                   p.setStyle(Paint.Style.STROKE);
                   p.setStrokeWidth(3f * u);
                   p.setColor(0x66FFFFFF);
-                  c.drawCircle(scx, scy, 60f * u, p);
+                  c.drawRect(scx - 60f * u, scy - 60f * u, scx + 60f * u, scy + 60f * u, p);
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(0x55FFFFFF);
-                  c.drawCircle(scx + sx * 60f * u, scy + sy * 60f * u, 26f * u, p);
+                  c.drawRect(scx + sx * 60f * u - 26f * u, scy + sy * 60f * u - 26f * u, scx + sx * 60f * u + 26f * u, scy + sy * 60f * u + 26f * u, p);
                   btn(c, fireX(), fireY(), fireR(), "FIRE", fire, 0xFFE63946);
                   btn(c, enterX(), enterY(), enterR(), car == null ? "ENTER" : "EXIT", false, 0xFF3A86FF);
                   btn(c, brakeX(), brakeY(), brakeR(), car == null ? "RUN" : "BRAKE", brake, 0xFFFB8C00);
@@ -1172,7 +1191,7 @@ jobs:
               void btn(Canvas c, float x, float y, float r, String s, boolean on, int col) {
                   p.setStyle(Paint.Style.FILL);
                   p.setColor(on ? 0xAA000000 | (col & 0xFFFFFF) : 0x66000000 | (col & 0xFFFFFF));
-                  c.drawCircle(x, y, r, p);
+                  c.drawRect(x - r, y - r, x + r, y + r, p);
                   tx(c, s, x, y + 5f * u, 13f * u, 0xFFFFFFFF, Paint.Align.CENTER, true);
               }
 
@@ -1182,7 +1201,7 @@ jobs:
                   c.drawRect(0, 0, vw, vh, p);
                   p.setShader(null);
                   p.setColor(0xFFFFD36B);
-                  c.drawCircle(vw * 0.5f, vh * 0.62f, vh * 0.22f, p);
+                  c.drawRect(vw * 0.5f - vh * 0.2f, vh * 0.62f - vh * 0.2f, vw * 0.5f + vh * 0.2f, vh * 0.62f + vh * 0.2f, p);
                   int bars = 24;
                   for (int i = 0; i < bars; i++) {
                       float bx = i * (vw / (float) bars);
