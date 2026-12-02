@@ -1,1 +1,1214 @@
+name: Build Outlaw Coast APK
 
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Make sure Android SDK 34 is present
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+
+      - name: Generate project files (settings, manifest, icon, game code)
+        run: |
+          mkdir -p src/main/java/com/outlawcoast/game src/main/res/drawable
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'OutlawCoast'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:label="Outlaw Coast"
+                  android:icon="@drawable/ic_launcher"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#2A0F4D" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#FF7A18" android:pathData="M28,46a26,26 0 1,0 52,0a26,26 0 1,0 -52,0z" />
+              <path android:fillColor="#FFD36B" android:pathData="M38,46a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z" />
+              <path android:fillColor="#07121F" android:pathData="M0,60h14v-14h10v22h12v-18h12v26h10v-12h14v24h36V108H0z" />
+              <path android:fillColor="#2B2B2B" android:pathData="M30,108L78,108L62,88L46,88Z" />
+              <path android:fillColor="#FFD84A" android:pathData="M53,108h2v-20h-2z" />
+          </vector>
+          EOF
+
+          cat > src/main/java/com/outlawcoast/game/MainActivity.java <<'EOF'
+          package com.outlawcoast.game;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+
+          public class MainActivity extends Activity {
+              GameView gv;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  hideBars();
+                  gv = new GameView(this);
+                  setContentView(gv);
+              }
+
+              void hideBars() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  if (f) hideBars();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  gv.resume();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  gv.pause();
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/outlawcoast/game/GameView.java <<'EOF'
+          package com.outlawcoast.game;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Canvas;
+          import android.graphics.DashPathEffect;
+          import android.graphics.LinearGradient;
+          import android.graphics.Paint;
+          import android.graphics.Shader;
+          import android.graphics.Typeface;
+          import android.view.MotionEvent;
+          import android.view.SurfaceHolder;
+          import android.view.SurfaceView;
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.Random;
+
+          public class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
+              static final int CELL = 300, N = 10;
+              static final float[] CX = {0f, 4200f};
+              static final float WW = 7200f, WH = 3000f;
+              static final int[] DX = {1, 0, -1, 0};
+              static final int[] DY = {0, 1, 0, -1};
+              static final String[] CITY = {"Port Kestrel", "Harbour Vale"};
+              static final int[] BCOL = {0xFF8D99AE, 0xFFB08968, 0xFF6B7A8F, 0xFFA4A9AD, 0xFF9C6644, 0xFF7F8FA9};
+              static final int[] CARC = {0xFFE63946, 0xFFF4A261, 0xFF2A9D8F, 0xFFE9C46A, 0xFFF1FAEE, 0xFF8338EC, 0xFF3A86FF, 0xFF6C757D};
+              static final int[] PEDC = {0xFFFFB703, 0xFF8ECAE6, 0xFFFB8500, 0xFFE5989B, 0xFFB5E48C, 0xFFCDB4DB};
+
+              static class E {
+                  float x, y, ang, spd, hp = 100f, timer;
+                  int dir, kind, city, color;
+                  boolean cop, alive = true, temp;
+              }
+
+              Random rnd = new Random(7);
+              ArrayList<E> ents = new ArrayList<E>();
+              ArrayList<float[]> bullets = new ArrayList<float[]>();
+              ArrayList<float[]> fx = new ArrayList<float[]>();
+              float[][] jobs = new float[3][3];
+              float px, py, pang, php = 100f;
+              E car = null;
+              int cash, wanted, state = 0;
+              float stateT, evadeT, bustT, gameT = 225f, mt, zoom = 1f;
+              int mType = -1, mJob, mReward;
+              float mx, my, mTime;
+              String mTitle = "";
+              String msg = "";
+              float msgT, fireCd, hitCd;
+
+              volatile float sx, sy;
+              volatile boolean fire, brake, enterEdge, startReq;
+              int stickId = -1;
+              float ox, oy;
+              int sw = 1280, sh = 720;
+              float u;
+              Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              DashPathEffect dash = new DashPathEffect(new float[]{22f, 22f}, 0f);
+              Thread th;
+              volatile boolean running;
+              SharedPreferences prefs;
+              SurfaceHolder holder;
+
+              public GameView(Context c) {
+                  super(c);
+                  holder = getHolder();
+                  holder.addCallback(this);
+                  u = c.getResources().getDisplayMetrics().density;
+                  prefs = c.getSharedPreferences("oc", 0);
+                  cash = prefs.getInt("cash", 500);
+                  initWorld();
+              }
+
+              public void surfaceCreated(SurfaceHolder h) {}
+              public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { sw = w; sh = hh; }
+              public void surfaceDestroyed(SurfaceHolder h) {}
+
+              public void resume() {
+                  if (running) return;
+                  running = true;
+                  th = new Thread(this);
+                  th.start();
+              }
+
+              public void pause() {
+                  running = false;
+                  try { if (th != null) th.join(); } catch (InterruptedException e) {}
+                  th = null;
+                  save();
+              }
+
+              void save() { prefs.edit().putInt("cash", cash).apply(); }
+
+              public void run() {
+                  long last = System.nanoTime();
+                  while (running) {
+                      long now = System.nanoTime();
+                      float dt = Math.min(0.05f, (now - last) / 1e9f);
+                      last = now;
+                      update(dt);
+                      Canvas c = null;
+                      try {
+                          c = holder.lockCanvas();
+                          if (c != null) draw(c);
+                      } finally {
+                          if (c != null) holder.unlockCanvasAndPost(c);
+                      }
+                      try { Thread.sleep(8); } catch (Exception ex) {}
+                  }
+              }
+
+              // ---------- helpers ----------
+              static int hash(int a, int b) {
+                  int h = a * 73856093 ^ b * 19349663;
+                  h ^= h >>> 13;
+                  h *= 0x5bd1e995;
+                  h ^= h >>> 15;
+                  return h & 0x7fffffff;
+              }
+              static float dist(float a, float b, float c, float d) { return (float) Math.hypot(a - c, b - d); }
+              static float norm(float a) {
+                  while (a > Math.PI) a -= 2 * Math.PI;
+                  while (a < -Math.PI) a += 2 * Math.PI;
+                  return a;
+              }
+              static float cl(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+              static float cs(float a) { return (float) Math.cos(a); }
+              static float sn(float a) { return (float) Math.sin(a); }
+
+              int cityAt(float x) {
+                  if (x >= 0 && x < 3000) return 0;
+                  if (x >= 4200 && x < 7200) return 1;
+                  return -1;
+              }
+
+              int bType(int c, int cx, int cy) {
+                  int h = hash(c * 31 + cx, cy + 977);
+                  if (h % 6 == 0) return 0;
+                  return 1 + (h >> 4) % 3;
+              }
+
+              boolean solid(float x, float y) {
+                  if (y < 0 || y >= WH) return false;
+                  int c = cityAt(x);
+                  if (c < 0) return false;
+                  float rx = x - CX[c];
+                  int cx = (int) (rx / CELL), cy = (int) (y / CELL);
+                  float lx = rx - cx * CELL, ly = y - cy * CELL;
+                  if (lx > 60 && lx < 240 && ly > 60 && ly < 240) return bType(c, cx, cy) > 0;
+                  return false;
+              }
+
+              boolean blocked(float x, float y, float r) {
+                  return solid(x - r, y) || solid(x + r, y) || solid(x, y - r) || solid(x, y + r);
+              }
+
+              void toast(String s) { msg = s; msgT = 3.5f; }
+
+              void crime(int l) {
+                  wanted = Math.min(5, Math.max(wanted, l));
+                  evadeT = 0f;
+              }
+
+              // ---------- world setup ----------
+              void initWorld() {
+                  ents.clear();
+                  bullets.clear();
+                  fx.clear();
+                  px = CX[0] + 1500f;
+                  py = 1500f;
+                  for (int c = 0; c < 2; c++) {
+                      for (int i = 0; i < 24; i++) spawnCar(c, false);
+                      for (int i = 0; i < 3; i++) spawnCar(c, true);
+                      for (int i = 0; i < 36; i++) spawnPed(c);
+                      for (int i = 0; i < 8; i++) spawnParked(c);
+                  }
+                  for (int i = 0; i < 3; i++) spawnJob(i);
+              }
+
+              int[] spot(int c) {
+                  int col = 1, row = 1;
+                  for (int t = 0; t < 10; t++) {
+                      col = 1 + rnd.nextInt(9);
+                      row = 1 + rnd.nextInt(9);
+                      float x = CX[c] + col * CELL, y = row * CELL;
+                      if (dist(x, y, px, py) > 650f) break;
+                  }
+                  return new int[]{col, row};
+              }
+
+              void placeAt(E e, int c, int col, int row, int dir, float lane) {
+                  float ix = CX[c] + col * CELL, iy = row * CELL;
+                  e.city = c;
+                  e.dir = dir;
+                  if (DX[dir] != 0) {
+                      e.x = ix + DX[dir] * 3;
+                      e.y = iy + (dir == 0 ? -lane : lane);
+                  } else {
+                      e.x = ix + (dir == 3 ? -lane : lane);
+                      e.y = iy + DY[dir] * 3;
+                  }
+                  e.ang = dir * (float) Math.PI / 2f;
+              }
+
+              E spawnCar(int c, boolean cop) {
+                  E e = new E();
+                  e.kind = 0;
+                  e.cop = cop;
+                  e.spd = 120f;
+                  e.color = cop ? 0xFF1D4ED8 : CARC[rnd.nextInt(CARC.length)];
+                  int[] s = spot(c);
+                  placeAt(e, c, s[0], s[1], rnd.nextInt(4), 18f);
+                  ents.add(e);
+                  return e;
+              }
+
+              void spawnPed(int c) {
+                  E e = new E();
+                  e.kind = 2;
+                  e.spd = 38f;
+                  e.hp = 1f;
+                  e.color = PEDC[rnd.nextInt(PEDC.length)];
+                  int[] s = spot(c);
+                  placeAt(e, c, s[0], s[1], rnd.nextInt(4), 56f);
+                  ents.add(e);
+              }
+
+              void spawnParked(int c) {
+                  E e = new E();
+                  e.kind = 3;
+                  e.spd = 0f;
+                  e.color = CARC[rnd.nextInt(CARC.length)];
+                  int[] s = spot(c);
+                  placeAt(e, c, s[0], s[1], rnd.nextInt(4), 40f);
+                  ents.add(e);
+              }
+
+              void spawnJob(int i) {
+                  float x = 0, y = 0;
+                  for (int t = 0; t < 15; t++) {
+                      int c = rnd.nextInt(2);
+                      x = CX[c] + (1 + rnd.nextInt(9)) * CELL;
+                      y = (1 + rnd.nextInt(9)) * CELL;
+                      if (dist(x, y, px, py) > 500f) break;
+                  }
+                  jobs[i][0] = x;
+                  jobs[i][1] = y;
+                  jobs[i][2] = rnd.nextInt(3);
+              }
+
+              void maintain() {
+                  int pc = cityAt(px);
+                  for (int c = 0; c < 2; c++) {
+                      int cars = 0, peds = 0, cops = 0, chasers = 0;
+                      for (E e : ents) {
+                          if (!e.alive || e.city != c) continue;
+                          if (e.kind == 0 && !e.cop) cars++;
+                          else if (e.kind == 0 && e.cop && !e.temp) cops++;
+                          else if (e.kind == 0 && e.cop && e.temp) chasers++;
+                          else if (e.kind == 2) peds++;
+                      }
+                      if (cars < 24) spawnCar(c, false);
+                      if (peds < 36) spawnPed(c);
+                      if (cops < 3) spawnCar(c, true);
+                      if (wanted > 0 && c == pc && chasers + cops < 2 + wanted * 2) {
+                          E e = spawnCar(c, true);
+                          e.temp = true;
+                      }
+                  }
+              }
+
+              // ---------- road AI ----------
+              void roadStep(E e, float dt, float lane, boolean chase) {
+                  float s = e.spd * dt;
+                  boolean hor = DX[e.dir] != 0;
+                  float x0 = CX[e.city];
+                  float o = hor ? e.x - x0 : e.y;
+                  e.x += DX[e.dir] * s;
+                  e.y += DY[e.dir] * s;
+                  float n = hor ? e.x - x0 : e.y;
+                  int a = (int) Math.floor(o / CELL), b = (int) Math.floor(n / CELL);
+                  if (a == b) return;
+                  int m = Math.max(a, b);
+                  int col, row;
+                  if (hor) {
+                      col = m;
+                      row = Math.round(e.y / CELL);
+                  } else {
+                      row = m;
+                      col = Math.round((e.x - x0) / CELL);
+                  }
+                  int[] cand = {e.dir, (e.dir + 1) % 4, (e.dir + 3) % 4};
+                  int[] al = new int[3];
+                  int na = 0;
+                  for (int k = 0; k < 3; k++) {
+                      int d = cand[k];
+                      int nc = col + DX[d], nr = row + DY[d];
+                      if (nc >= 0 && nc <= N && nr >= 0 && nr <= N) al[na++] = d;
+                  }
+                  int nd;
+                  if (na == 0) {
+                      nd = (e.dir + 2) % 4;
+                  } else if (chase) {
+                      nd = al[0];
+                      float bd = 1e18f;
+                      for (int i = 0; i < na; i++) {
+                          int d = al[i];
+                          float tx = x0 + (col + DX[d]) * CELL, ty = (row + DY[d]) * CELL;
+                          float dd = (tx - px) * (tx - px) + (ty - py) * (ty - py);
+                          if (dd < bd) { bd = dd; nd = d; }
+                      }
+                  } else {
+                      boolean straight = false;
+                      for (int i = 0; i < na; i++) if (al[i] == e.dir) straight = true;
+                      if (straight && rnd.nextFloat() < 0.55f) nd = e.dir;
+                      else nd = al[rnd.nextInt(na)];
+                  }
+                  float ix = x0 + col * CELL, iy = row * CELL;
+                  e.dir = nd;
+                  if (DX[nd] != 0) {
+                      e.x = ix + DX[nd] * 3;
+                      e.y = iy + (nd == 0 ? -lane : lane);
+                  } else {
+                      e.x = ix + (nd == 3 ? -lane : lane);
+                      e.y = iy + DY[nd] * 3;
+                  }
+              }
+
+              boolean blockedAhead(E e) {
+                  float fx0 = DX[e.dir], fy0 = DY[e.dir];
+                  float dx = px - e.x, dy = py - e.y;
+                  float f = dx * fx0 + dy * fy0, side = Math.abs(dx * fy0 - dy * fx0);
+                  return f > 0 && f < 60 && side < 22;
+              }
+
+              // ---------- update ----------
+              void update(float dt) {
+                  gameT += dt;
+                  if (msgT > 0) msgT -= dt;
+                  if (state == 0) {
+                      if (startReq) {
+                          startReq = false;
+                          state = 1;
+                          toast("Welcome to Barrawong. Find a yellow job marker.");
+                      }
+                      return;
+                  }
+                  if (state >= 2) {
+                      stateT -= dt;
+                      if (stateT <= 0) respawn();
+                      return;
+                  }
+                  fireCd -= dt;
+                  hitCd -= dt;
+                  float mag = (float) Math.hypot(sx, sy);
+                  if (enterEdge) {
+                      enterEdge = false;
+                      toggleCar();
+                  }
+                  if (car == null) walk(dt, mag);
+                  else drive(dt, mag);
+                  if (car != null) { px = car.x; py = car.y; }
+                  updateEntities(dt);
+                  updateBullets(dt);
+                  updateWanted(dt);
+                  updateMission(dt);
+                  for (int i = fx.size() - 1; i >= 0; i--) {
+                      float[] f = fx.get(i);
+                      f[2] += dt;
+                      if (f[2] > 0.7f) fx.remove(i);
+                  }
+                  mt += dt;
+                  if (mt > 2f) { mt = 0f; maintain(); }
+                  if (php <= 0f) wasted();
+              }
+
+              void walk(float dt, float mag) {
+                  if (mag > 0.12f) {
+                      pang = (float) Math.atan2(sy, sx);
+                      float sp = 175f * Math.min(1f, mag) * (brake ? 1.6f : 1f);
+                      float nx = px + cs(pang) * sp * dt, ny = py + sn(pang) * sp * dt;
+                      if (!blocked(nx, py, 9f)) px = nx;
+                      if (!blocked(px, ny, 9f)) py = ny;
+                  }
+                  px = cl(px, 20f, WW - 20f);
+                  py = cl(py, 20f, WH - 20f);
+                  if (fire && fireCd <= 0f) {
+                      fireCd = 0.22f;
+                      bullets.add(new float[]{px + cs(pang) * 14f, py + sn(pang) * 14f, cs(pang) * 720f, sn(pang) * 720f, 0.7f});
+                  }
+              }
+
+              boolean blockedCar(float x, float y) {
+                  return blocked(x, y, 14f);
+              }
+
+              void drive(float dt, float mag) {
+                  E c = car;
+                  float maxS = 400f;
+                  if (mag > 0.15f) {
+                      float tg = (float) Math.atan2(sy, sx);
+                      float diff = norm(tg - c.ang);
+                      float rate = 3.2f * dt * Math.min(1f, 0.35f + Math.abs(c.spd) / 150f);
+                      c.ang += Math.max(-rate, Math.min(rate, diff));
+                  }
+                  float target = mag > 0.15f ? mag * maxS : 0f;
+                  if (brake) {
+                      target = 0f;
+                      c.spd -= Math.signum(c.spd) * Math.min(Math.abs(c.spd), 900f * dt);
+                  }
+                  c.spd += (target - c.spd) * Math.min(1f, 1.6f * dt);
+                  float nx = c.x + cs(c.ang) * c.spd * dt, ny = c.y + sn(c.ang) * c.spd * dt;
+                  if (blockedCar(nx, ny)) {
+                      c.hp -= Math.abs(c.spd) * 0.06f;
+                      c.spd *= -0.25f;
+                      if (c.hp <= 0f) explode(c);
+                  } else {
+                      c.x = nx;
+                      c.y = ny;
+                  }
+                  if (car != null) {
+                      c.x = cl(c.x, 20f, WW - 20f);
+                      c.y = cl(c.y, 20f, WH - 20f);
+                  }
+              }
+
+              void explode(E e) {
+                  if (!e.alive) return;
+                  e.alive = false;
+                  fx.add(new float[]{e.x, e.y, 0f});
+                  if (e == car) {
+                      car = null;
+                      php -= 70f;
+                      toast("Your car exploded!");
+                  } else if (e.cop) {
+                      wanted = Math.min(5, wanted + 1);
+                      evadeT = 0f;
+                  } else if (car == null && dist(e.x, e.y, px, py) < 60f) {
+                      php -= 25f;
+                  }
+              }
+
+              void toggleCar() {
+                  if (car != null) {
+                      if (Math.abs(car.spd) < 160f) {
+                          car.kind = 3;
+                          car.spd = 0f;
+                          px = car.x + cs(car.ang + 1.57f) * 34f;
+                          py = car.y + sn(car.ang + 1.57f) * 34f;
+                          if (blocked(px, py, 9f)) { px = car.x; py = car.y; }
+                          car = null;
+                      } else {
+                          toast("Slow down first");
+                      }
+                  } else {
+                      E best = null;
+                      float bd = 60f;
+                      for (E e : ents) {
+                          if (!e.alive || (e.kind != 0 && e.kind != 3)) continue;
+                          float d = dist(e.x, e.y, px, py);
+                          if (d < bd) { bd = d; best = e; }
+                      }
+                      if (best != null) {
+                          if (best.kind == 0 && rnd.nextFloat() < 0.4f) crime(1);
+                          if (best.cop) crime(2);
+                          best.kind = 4;
+                          best.spd = 0f;
+                          best.temp = false;
+                          car = best;
+                          toast("Car acquired");
+                      }
+                  }
+              }
+
+              void updateEntities(float dt) {
+                  boolean copNear = false;
+                  Iterator<E> it = ents.iterator();
+                  while (it.hasNext()) {
+                      E e = it.next();
+                      if (!e.alive) { it.remove(); continue; }
+                      if (e.kind == 0) {
+                          boolean chase = e.cop && wanted > 0 && cityAt(px) == e.city;
+                          float tgt = chase ? 250f + wanted * 28f : 140f;
+                          if (!chase && blockedAhead(e)) tgt = 0f;
+                          e.spd += (tgt - e.spd) * Math.min(1f, 2f * dt);
+                          e.ang += norm(e.dir * 1.5708f - e.ang) * Math.min(1f, 9f * dt);
+                          roadStep(e, dt, 18f, chase);
+                          if (e.temp && wanted == 0) {
+                              e.timer += dt;
+                              if (e.timer > 6f) e.alive = false;
+                          }
+                          if (e.hp <= 0f) explode(e);
+                      } else if (e.kind == 2) {
+                          roadStep(e, dt, 56f, false);
+                      }
+                      if (e.kind == 0 || e.kind == 2 || e.kind == 3) {
+                          float d = dist(e.x, e.y, px, py);
+                          if (car != null) {
+                              if (e.kind == 2) {
+                                  if (d < 22f && Math.abs(car.spd) > 70f) {
+                                      e.alive = false;
+                                      fx.add(new float[]{e.x, e.y, 0.4f});
+                                      crime(1);
+                                  }
+                              } else if (d < 34f) {
+                                  float sp = Math.abs(car.spd);
+                                  car.spd *= -0.25f;
+                                  float k = d < 1f ? 1f : d;
+                                  e.x += (e.x - px) / k * 10f;
+                                  e.y += (e.y - py) / k * 10f;
+                                  e.spd = 0f;
+                                  if (sp > 50f && hitCd <= 0f) {
+                                      e.hp -= sp * 0.12f;
+                                      car.hp -= sp * 0.05f;
+                                      if (e.cop) crime(2);
+                                      else if (e.kind == 0 && sp > 170f && rnd.nextFloat() < 0.5f) crime(1);
+                                      hitCd = 0.4f;
+                                      if (car.hp <= 0f) explode(car);
+                                  }
+                              }
+                          } else {
+                              if (e.kind == 0 && e.spd > 90f && d < 20f && hitCd <= 0f) {
+                                  php -= 22f;
+                                  hitCd = 0.7f;
+                              }
+                          }
+                          if (e.cop && e.kind == 0 && wanted > 0) {
+                              if (d < (car != null ? 58f : 48f)) copNear = true;
+                              if (d < 260f && wanted >= 3) {
+                                  if (car != null) car.hp -= 4f * dt;
+                                  else php -= 4f * dt;
+                                  if (car != null && car.hp <= 0f) explode(car);
+                              }
+                              if (car != null && d < 38f && e.spd > 150f && hitCd <= 0f) {
+                                  car.hp -= 12f;
+                                  hitCd = 0.5f;
+                                  if (car.hp <= 0f) explode(car);
+                              }
+                          }
+                      }
+                  }
+                  if (copNear && (car == null || Math.abs(car.spd) < 110f)) bustT += dt;
+                  else bustT = Math.max(0f, bustT - dt);
+                  if (bustT > 2.5f) busted();
+              }
+
+              void updateBullets(float dt) {
+                  for (int i = bullets.size() - 1; i >= 0; i--) {
+                      float[] b = bullets.get(i);
+                      b[0] += b[2] * dt;
+                      b[1] += b[3] * dt;
+                      b[4] -= dt;
+                      boolean dead = b[4] <= 0f || solid(b[0], b[1]);
+                      if (!dead) {
+                          for (E e : ents) {
+                              if (!e.alive) continue;
+                              if (e.kind == 2) {
+                                  if (dist(b[0], b[1], e.x, e.y) < 14f) {
+                                      e.alive = false;
+                                      cash += 25;
+                                      crime(1);
+                                      fx.add(new float[]{e.x, e.y, 0.4f});
+                                      dead = true;
+                                      break;
+                                  }
+                              } else if (e.kind == 0 || e.kind == 3) {
+                                  if (dist(b[0], b[1], e.x, e.y) < 22f) {
+                                      e.hp -= 9f;
+                                      if (e.cop) crime(3);
+                                      else crime(1);
+                                      if (e.hp <= 0f) explode(e);
+                                      dead = true;
+                                      break;
+                                  }
+                              }
+                          }
+                      }
+                      if (dead) bullets.remove(i);
+                  }
+              }
+
+              void updateWanted(float dt) {
+                  if (wanted > 0) {
+                      boolean seen = false;
+                      for (E e : ents) {
+                          if (e.alive && e.cop && e.kind == 0 && dist(e.x, e.y, px, py) < 650f) { seen = true; break; }
+                      }
+                      if (seen) {
+                          evadeT = 0f;
+                      } else {
+                          evadeT += dt;
+                          if (evadeT > 9f) {
+                              wanted--;
+                              evadeT = 0f;
+                              toast(wanted == 0 ? "You lost the cops" : "Wanted level dropped");
+                          }
+                      }
+                  } else {
+                      php = Math.min(100f, php + 1.5f * dt);
+                  }
+              }
+
+              void updateMission(float dt) {
+                  if (mType < 0) {
+                      for (int i = 0; i < 3; i++) {
+                          if (dist(px, py, jobs[i][0], jobs[i][1]) < 55f) { startMission(i); break; }
+                      }
+                  } else {
+                      mTime -= dt;
+                      if (dist(px, py, mx, my) < 60f) {
+                          cash += mReward;
+                          save();
+                          toast("Job complete! +$" + mReward);
+                          mType = -1;
+                          spawnJob(mJob);
+                      } else if (mTime <= 0f) {
+                          toast("Job failed: out of time");
+                          mType = -1;
+                          spawnJob(mJob);
+                      }
+                  }
+              }
+
+              void startMission(int i) {
+                  int t = (int) jobs[i][2];
+                  int c = cityAt(px);
+                  if (c < 0) c = 0;
+                  int dc = (t == 0) ? c : 1 - c;
+                  float dx = 0, dy = 0;
+                  int tries = 0;
+                  do {
+                      dx = CX[dc] + (1 + rnd.nextInt(9)) * CELL;
+                      dy = (1 + rnd.nextInt(9)) * CELL;
+                      tries++;
+                  } while (t == 0 && dist(dx, dy, px, py) < 900f && tries < 20);
+                  mx = dx;
+                  my = dy;
+                  mType = t;
+                  mJob = i;
+                  if (t == 0) {
+                      mTitle = "Smoko Run";
+                      mTime = 100f;
+                      mReward = 400;
+                      toast("Smoko Run: drop the parcel at the green marker");
+                  } else if (t == 1) {
+                      mTitle = "Interstate Haul";
+                      mTime = 170f;
+                      mReward = 1500;
+                      toast("Interstate Haul: cross the outback to " + CITY[dc]);
+                  } else {
+                      mTitle = "Getaway Driver";
+                      mTime = 160f;
+                      mReward = 2200;
+                      crime(3);
+                      toast("Getaway: lose the heat, reach the safehouse in " + CITY[dc]);
+                  }
+              }
+
+              void wasted() {
+                  state = 2;
+                  stateT = 3f;
+                  mType = -1;
+                  cash -= cash / 20;
+                  save();
+                  if (car != null) { car.kind = 3; car.spd = 0f; car = null; }
+              }
+
+              void busted() {
+                  state = 3;
+                  stateT = 3f;
+                  mType = -1;
+                  cash -= cash / 10;
+                  wanted = 0;
+                  evadeT = 0f;
+                  bustT = 0f;
+                  save();
+                  if (car != null) { car.kind = 3; car.spd = 0f; car = null; }
+              }
+
+              void respawn() {
+                  int c = (state == 2) ? 0 : 1;
+                  state = 1;
+                  php = 100f;
+                  wanted = 0;
+                  bustT = 0f;
+                  px = CX[c] + 1500f;
+                  py = 1500f;
+                  for (E e : ents) if (e.temp) e.alive = false;
+                  toast("Back on your feet");
+              }
+
+              // ---------- input ----------
+              boolean hit(float x, float y, float cx, float cy, float r) { return dist(x, y, cx, cy) < r * 1.25f; }
+              float fireX() { return sw - 110 * u; }
+              float fireY() { return sh - 105 * u; }
+              float fireR() { return 46 * u; }
+              float enterX() { return sw - 235 * u; }
+              float enterY() { return sh - 70 * u; }
+              float enterR() { return 34 * u; }
+              float brakeX() { return sw - 80 * u; }
+              float brakeY() { return sh - 225 * u; }
+              float brakeR() { return 34 * u; }
+
+              @Override
+              public boolean onTouchEvent(MotionEvent e) {
+                  int act = e.getActionMasked();
+                  int idx = e.getActionIndex();
+                  if (state == 0) {
+                      if (act == MotionEvent.ACTION_DOWN) startReq = true;
+                      return true;
+                  }
+                  if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
+                      float x = e.getX(idx), y = e.getY(idx);
+                      int id = e.getPointerId(idx);
+                      if (hit(x, y, enterX(), enterY(), enterR())) enterEdge = true;
+                      else if (x < sw * 0.45f && stickId < 0) {
+                          stickId = id;
+                          ox = x;
+                          oy = y;
+                          sx = 0f;
+                          sy = 0f;
+                      }
+                  }
+                  boolean up = act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_POINTER_UP;
+                  if (up || act == MotionEvent.ACTION_CANCEL) {
+                      int id = e.getPointerId(idx);
+                      if (id == stickId || act == MotionEvent.ACTION_CANCEL) {
+                          stickId = -1;
+                          sx = 0f;
+                          sy = 0f;
+                      }
+                  }
+                  boolean f = false, b = false;
+                  if (act != MotionEvent.ACTION_CANCEL) {
+                      for (int i = 0; i < e.getPointerCount(); i++) {
+                          if (up && i == idx) continue;
+                          int id = e.getPointerId(i);
+                          float x = e.getX(i), y = e.getY(i);
+                          if (id == stickId) {
+                              float dx = x - ox, dy = y - oy;
+                              float d = (float) Math.hypot(dx, dy);
+                              float r = 60f * u;
+                              if (d > r) { dx = dx / d * r; dy = dy / d * r; }
+                              sx = dx / r;
+                              sy = dy / r;
+                          } else {
+                              if (hit(x, y, fireX(), fireY(), fireR())) f = true;
+                              if (hit(x, y, brakeX(), brakeY(), brakeR())) b = true;
+                          }
+                      }
+                  }
+                  fire = f;
+                  brake = b;
+                  return true;
+              }
+
+              // ---------- drawing ----------
+              void tx(Canvas c, String s, float x, float y, float size, int col, Paint.Align a, boolean bold) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(null);
+                  p.setPathEffect(null);
+                  p.setTextSize(size);
+                  p.setColor(col);
+                  p.setTextAlign(a);
+                  p.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                  c.drawText(s, x, y, p);
+              }
+
+              void draw(Canvas c) {
+                  int vw = c.getWidth(), vh = c.getHeight();
+                  sw = vw;
+                  sh = vh;
+                  c.drawColor(0xFF1B4F72);
+                  if (state == 0) { drawTitle(c, vw, vh); return; }
+                  float tz = (car != null ? vw / 1300f : vw / 800f);
+                  zoom += (tz - zoom) * 0.08f;
+                  float z = zoom;
+                  float camX = px - vw / (2f * z), camY = py - vh / (2f * z);
+                  float x0 = camX, y0 = camY, x1 = camX + vw / z, y1 = camY + vh / z;
+                  c.save();
+                  c.scale(z, z);
+                  c.translate(-camX, -camY);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setPathEffect(null);
+                  p.setShader(null);
+                  p.setColor(0xFFC8A06B);
+                  c.drawRect(0, 0, WW, WH, p);
+                  // outback decor
+                  int gx0 = Math.max(0, (int) (x0 / 150f)), gx1 = (int) (x1 / 150f);
+                  int gy0 = Math.max(0, (int) (y0 / 150f)), gy1 = Math.min(19, (int) (y1 / 150f));
+                  for (int gx = gx0; gx <= gx1; gx++) {
+                      float wx = gx * 150f + 75f;
+                      if (wx < 3000f || wx > 4200f) continue;
+                      for (int gy = gy0; gy <= gy1; gy++) {
+                          int h = hash(gx, gy + 5);
+                          float wy = gy * 150f + 20f + (h % 110);
+                          if (Math.abs(wy - 1500f) < 90f) continue;
+                          if (h % 3 == 0) { p.setColor(0xFF6B8E4E); c.drawCircle(wx + (h >> 5) % 50, wy, 14f, p); }
+                          else if (h % 3 == 1) { p.setColor(0xFF8A6A45); c.drawCircle(wx, wy, 8f, p); }
+                      }
+                  }
+                  // highway
+                  p.setColor(0xFF3C3F44);
+                  c.drawRect(3000f, 1470f, 4200f, 1530f, p);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(3f);
+                  p.setColor(0xFFE8D44D);
+                  p.setPathEffect(dash);
+                  c.drawLine(3000f, 1500f, 4200f, 1500f, p);
+                  p.setPathEffect(null);
+                  p.setStyle(Paint.Style.FILL);
+                  for (int ct = 0; ct < 2; ct++) {
+                      if (x1 < CX[ct] || x0 > CX[ct] + 3000f) continue;
+                      p.setColor(0xFF3C3F44);
+                      c.drawRect(CX[ct], 0f, CX[ct] + 3000f, WH, p);
+                      int cx0 = Math.max(0, (int) ((x0 - CX[ct]) / CELL)), cx1 = Math.min(N - 1, (int) ((x1 - CX[ct]) / CELL));
+                      int cy0 = Math.max(0, (int) (y0 / CELL)), cy1 = Math.min(N - 1, (int) (y1 / CELL));
+                      for (int ci = cx0; ci <= cx1; ci++) {
+                          for (int ri = cy0; ri <= cy1; ri++) {
+                              float bx = CX[ct] + ci * CELL, by = ri * CELL;
+                              int t = bType(ct, ci, ri);
+                              p.setColor(0xFF8F959B);
+                              c.drawRect(bx + 52, by + 52, bx + 248, by + 248, p);
+                              if (t == 0) {
+                                  p.setColor(0xFF4C9A58);
+                                  c.drawRect(bx + 60, by + 60, bx + 240, by + 240, p);
+                                  p.setColor(0xFF2F7A3E);
+                                  c.drawCircle(bx + 110, by + 120, 14, p);
+                                  c.drawCircle(bx + 190, by + 180, 16, p);
+                              } else {
+                                  int bc = (hash(ct * 31 + ci, ri + 977) >> 8) % 6;
+                                  float off = t * 5f;
+                                  p.setColor(0x66000000);
+                                  c.drawRect(bx + 75 + off, by + 75 + off, bx + 225 + off, by + 225 + off, p);
+                                  p.setColor(BCOL[bc]);
+                                  c.drawRect(bx + 75, by + 75, bx + 225, by + 225, p);
+                                  p.setColor(0x33000000);
+                                  c.drawRect(bx + 95, by + 95, bx + 205, by + 205, p);
+                              }
+                          }
+                      }
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(3f);
+                      p.setColor(0xFFE8D44D);
+                      p.setPathEffect(dash);
+                      int k0 = Math.max(0, (int) ((x0 - CX[ct]) / CELL)), k1 = Math.min(N, (int) ((x1 - CX[ct]) / CELL) + 1);
+                      for (int k = k0; k <= k1; k++) {
+                          float lx = CX[ct] + k * CELL;
+                          c.drawLine(lx, Math.max(0f, y0), lx, Math.min(WH, y1), p);
+                      }
+                      int r0 = Math.max(0, (int) (y0 / CELL)), r1 = Math.min(N, (int) (y1 / CELL) + 1);
+                      for (int k = r0; k <= r1; k++) {
+                          float ly = k * CELL;
+                          c.drawLine(Math.max(CX[ct], x0), ly, Math.min(CX[ct] + 3000f, x1), ly, p);
+                      }
+                      p.setPathEffect(null);
+                      p.setStyle(Paint.Style.FILL);
+                  }
+                  // job markers
+                  float pulse = 1f + 0.15f * sn(gameT * 5f);
+                  if (mType < 0) {
+                      for (int i = 0; i < 3; i++) {
+                          p.setColor(0x99FFD60A);
+                          c.drawCircle(jobs[i][0], jobs[i][1], 30f * pulse, p);
+                          p.setColor(0xFFFFD60A);
+                          c.drawCircle(jobs[i][0], jobs[i][1], 14f, p);
+                      }
+                  } else {
+                      p.setColor(0x9900E676);
+                      c.drawCircle(mx, my, 36f * pulse, p);
+                      p.setColor(0xFF00E676);
+                      c.drawCircle(mx, my, 16f, p);
+                  }
+                  // entities
+                  for (E e : ents) {
+                      if (!e.alive) continue;
+                      if (e.x < x0 - 60 || e.x > x1 + 60 || e.y < y0 - 60 || e.y > y1 + 60) continue;
+                      if (e.kind == 2) {
+                          p.setColor(e.color);
+                          c.drawCircle(e.x, e.y, 6f, p);
+                      } else {
+                          drawCar(c, e);
+                      }
+                  }
+                  if (car == null) {
+                      p.setColor(0xFFFFFFFF);
+                      c.drawCircle(px, py, 9f, p);
+                      p.setColor(0xFFE63946);
+                      c.drawCircle(px + cs(pang) * 5f, py + sn(pang) * 5f, 5f, p);
+                      p.setColor(0xFF222222);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(3f);
+                      c.drawLine(px, py, px + cs(pang) * 18f, py + sn(pang) * 18f, p);
+                      p.setStyle(Paint.Style.FILL);
+                  }
+                  p.setColor(0xFFFFF176);
+                  for (float[] b : bullets) c.drawCircle(b[0], b[1], 3f, p);
+                  for (float[] f : fx) {
+                      int al = (int) (200 * Math.max(0f, 1f - f[2] / 0.7f));
+                      p.setColor((al << 24) | 0xFF7A18);
+                      c.drawCircle(f[0], f[1], 10f + f[2] * 90f, p);
+                  }
+                  c.restore();
+                  // night
+                  float hours = (gameT * 0.04f) % 24f;
+                  float sun = cs((hours - 13f) / 24f * 6.2832f);
+                  float dk = cl((0.1f - sun) * 0.5f, 0f, 0.6f);
+                  if (dk > 0.01f) {
+                      p.setColor(((int) (dk * 255) << 24) | 0x050A28);
+                      c.drawRect(0, 0, vw, vh, p);
+                  }
+                  drawHud(c, vw, vh, hours);
+                  if (state == 2) overlay(c, vw, vh, "WASTED", 0x66B00020);
+                  if (state == 3) overlay(c, vw, vh, "BUSTED", 0x661E3A8A);
+              }
+
+              void overlay(Canvas c, int vw, int vh, String s, int col) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(col);
+                  c.drawRect(0, 0, vw, vh, p);
+                  tx(c, s, vw / 2f, vh / 2f + vh * 0.06f, vh * 0.18f, 0xFFFFFFFF, Paint.Align.CENTER, true);
+              }
+
+              void drawCar(Canvas c, E e) {
+                  c.save();
+                  c.translate(e.x, e.y);
+                  c.rotate((float) Math.toDegrees(e.ang));
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0x55000000);
+                  c.drawRoundRect(-21f, -9f, 24f, 14f, 5f, 5f, p);
+                  p.setColor(e.color);
+                  c.drawRoundRect(-22f, -11f, 22f, 11f, 5f, 5f, p);
+                  p.setColor(0xCC9FD3FF);
+                  c.drawRect(2f, -8f, 12f, 8f, p);
+                  p.setColor(0x55000000);
+                  c.drawRect(-14f, -8f, -4f, 8f, p);
+                  if (e.cop) {
+                      boolean fl = ((int) (gameT * 6f) % 2) == 0;
+                      p.setColor(fl ? 0xFFFF2A2A : 0xFF2A6BFF);
+                      c.drawRect(-3f, -9f, 3f, 9f, p);
+                  }
+                  c.restore();
+              }
+
+              void dot(Canvas c, float mx0, float my0, float mw, float mh, float x, float y, float r, int col) {
+                  p.setColor(col);
+                  c.drawCircle(mx0 + x / WW * mw, my0 + y / WH * mh, r, p);
+              }
+
+              void drawHud(Canvas c, int vw, int vh, float hours) {
+                  float mw = 190f * u, mh = mw * WH / WW, mx0 = 12f * u, my0 = 12f * u;
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(null);
+                  p.setColor(0xAA000000);
+                  c.drawRect(mx0 - 4f, my0 - 4f, mx0 + mw + 4f, my0 + mh + 4f, p);
+                  p.setColor(0xFFC8A06B);
+                  c.drawRect(mx0, my0, mx0 + mw, my0 + mh, p);
+                  p.setColor(0xFF555B61);
+                  for (int i = 0; i < 2; i++) c.drawRect(mx0 + CX[i] / WW * mw, my0, mx0 + (CX[i] + 3000f) / WW * mw, my0 + mh, p);
+                  p.setColor(0xFF333333);
+                  c.drawRect(mx0 + 3000f / WW * mw, my0 + 1470f / WH * mh, mx0 + 4200f / WW * mw, my0 + 1530f / WH * mh + 1f, p);
+                  if (mType < 0) {
+                      for (int i = 0; i < 3; i++) dot(c, mx0, my0, mw, mh, jobs[i][0], jobs[i][1], 3f * u, 0xFFFFD60A);
+                  } else {
+                      dot(c, mx0, my0, mw, mh, mx, my, 3.5f * u, 0xFF00E676);
+                  }
+                  if (wanted > 0) {
+                      for (E e : ents) if (e.alive && e.cop && e.kind == 0) dot(c, mx0, my0, mw, mh, e.x, e.y, 2f * u, 0xFF4D7CFF);
+                  }
+                  dot(c, mx0, my0, mw, mh, px, py, 3.2f * u, 0xFFFFFFFF);
+                  dot(c, mx0, my0, mw, mh, px, py, 1.6f * u, 0xFFE63946);
+                  // health
+                  float by = my0 + mh + 10f * u;
+                  p.setColor(0x88000000);
+                  c.drawRect(mx0, by, mx0 + mw, by + 9f * u, p);
+                  p.setColor(0xFF43A047);
+                  c.drawRect(mx0, by, mx0 + mw * cl(php / 100f, 0f, 1f), by + 9f * u, p);
+                  if (car != null) {
+                      p.setColor(0x88000000);
+                      c.drawRect(mx0, by + 13f * u, mx0 + mw, by + 22f * u, p);
+                      p.setColor(0xFFFB8C00);
+                      c.drawRect(mx0, by + 13f * u, mx0 + mw * cl(car.hp / 100f, 0f, 1f), by + 22f * u, p);
+                  }
+                  // cash and wanted
+                  tx(c, "$" + cash, vw - 16f * u, 34f * u, 26f * u, 0xFFFFFFFF, Paint.Align.RIGHT, true);
+                  for (int i = 0; i < 5; i++) {
+                      boolean on = i < wanted;
+                      boolean fl = on && ((int) (gameT * 4f) % 2 == 0) && evadeT > 0.1f;
+                      p.setColor(on ? (fl ? 0xFFFFFFFF : 0xFFFFD60A) : 0x55FFFFFF);
+                      c.drawCircle(vw - 26f * u - i * 24f * u, 54f * u, 8f * u, p);
+                  }
+                  // clock + place
+                  int hh = (int) hours, mm = (int) ((hours - hh) * 60f);
+                  String place;
+                  int cc = cityAt(px);
+                  if (cc >= 0) place = CITY[cc];
+                  else if (Math.abs(py - 1500f) < 60f) place = "Barrawong Highway";
+                  else place = "Barrawong Outback";
+                  tx(c, (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm + "   " + place, vw / 2f, vh - 14f * u, 15f * u, 0xDDFFFFFF, Paint.Align.CENTER, true);
+                  // mission
+                  if (mType >= 0) {
+                      int sec = (int) Math.max(0f, mTime);
+                      int meters = (int) (dist(px, py, mx, my) / 5f);
+                      tx(c, mTitle + "  " + sec + "s  " + meters + "m", vw / 2f, 26f * u, 18f * u, 0xFF00E676, Paint.Align.CENTER, true);
+                  }
+                  if (msgT > 0f) {
+                      int al = (int) (255 * Math.min(1f, msgT));
+                      tx(c, msg, vw / 2f, vh * 0.2f, 18f * u, (al << 24) | 0xFFFFFF, Paint.Align.CENTER, true);
+                  }
+                  // controls
+                  float scx = stickId >= 0 ? ox : 130f * u, scy = stickId >= 0 ? oy : vh - 120f * u;
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(3f * u);
+                  p.setColor(0x66FFFFFF);
+                  c.drawCircle(scx, scy, 60f * u, p);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0x55FFFFFF);
+                  c.drawCircle(scx + sx * 60f * u, scy + sy * 60f * u, 26f * u, p);
+                  btn(c, fireX(), fireY(), fireR(), "FIRE", fire, 0xFFE63946);
+                  btn(c, enterX(), enterY(), enterR(), car == null ? "ENTER" : "EXIT", false, 0xFF3A86FF);
+                  btn(c, brakeX(), brakeY(), brakeR(), car == null ? "RUN" : "BRAKE", brake, 0xFFFB8C00);
+              }
+
+              void btn(Canvas c, float x, float y, float r, String s, boolean on, int col) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(on ? 0xAA000000 | (col & 0xFFFFFF) : 0x66000000 | (col & 0xFFFFFF));
+                  c.drawCircle(x, y, r, p);
+                  tx(c, s, x, y + 5f * u, 13f * u, 0xFFFFFFFF, Paint.Align.CENTER, true);
+              }
+
+              void drawTitle(Canvas c, int vw, int vh) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(new LinearGradient(0, 0, 0, vh, 0xFFFF7A18, 0xFF3B1C5A, Shader.TileMode.CLAMP));
+                  c.drawRect(0, 0, vw, vh, p);
+                  p.setShader(null);
+                  p.setColor(0xFFFFD36B);
+                  c.drawCircle(vw * 0.5f, vh * 0.62f, vh * 0.22f, p);
+                  int bars = 24;
+                  for (int i = 0; i < bars; i++) {
+                      float bx = i * (vw / (float) bars);
+                      float bh = vh * 0.12f + (hash(i, 3) % (int) (vh * 0.25f));
+                      p.setColor(0xFF120A24);
+                      c.drawRect(bx, vh - bh, bx + vw / (float) bars + 1f, vh, p);
+                  }
+                  tx(c, "OUTLAW COAST", vw / 2f, vh * 0.34f, vh * 0.15f, 0xFFFFFFFF, Paint.Align.CENTER, true);
+                  tx(c, "Barrawong State  |  Port Kestrel  -  Harbour Vale", vw / 2f, vh * 0.44f, vh * 0.05f, 0xFFFFE9B0, Paint.Align.CENTER, false);
+                  boolean bl = ((int) (gameT * 2f) % 2) == 0;
+                  if (bl) tx(c, "TAP TO START", vw / 2f, vh * 0.56f, vh * 0.06f, 0xFFFFFFFF, Paint.Align.CENTER, true);
+              }
+          }
+          EOF
+
+      - name: Build debug APK (log is captured)
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OutlawCoast-APK
+          path: build/outputs/apk/debug/*.apk
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
