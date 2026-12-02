@@ -36,6 +36,7 @@ jobs:
           pluginManagement {
               repositories {
                   google()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
                   mavenCentral()
                   gradlePluginPortal()
               }
@@ -44,6 +45,7 @@ jobs:
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
                   google()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
                   mavenCentral()
               }
           }
@@ -53,6 +55,10 @@ jobs:
           cat > gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.nonTransitiveRClass=true
+          systemProp.org.gradle.internal.http.connectionTimeout=60000
+          systemProp.org.gradle.internal.http.socketTimeout=60000
+          systemProp.org.gradle.internal.repository.max.retries=6
+          systemProp.org.gradle.internal.repository.initial.backoff=2000
           EOF
 
           cat > src/main/AndroidManifest.xml <<'EOF'
@@ -1196,7 +1202,22 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+          ok=0
+          for i in 1 2 3 4 5; do
+            echo "=== Build attempt $i ===" | tee -a build.log
+            if gradle assembleDebug --no-daemon 2>&1 | tee -a build.log; then
+              ok=1
+              break
+            fi
+            # Maven Central sometimes answers 429 (too many requests): wait and retry
+            if grep -q "Received status code 429" build.log; then
+              echo "Rate limited by Maven, waiting before retry..." | tee -a build.log
+              sleep $((i * 45))
+            else
+              break
+            fi
+          done
+          [ "$ok" = "1" ]
 
       - name: Upload APK
         if: success()
