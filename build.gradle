@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+base {
+    archivesName = 'OutlawCoast'
+}
+
+android {
+    namespace 'com.outlawcoast.game'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.outlawcoast.game'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
