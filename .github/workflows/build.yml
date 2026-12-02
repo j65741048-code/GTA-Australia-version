@@ -64,6 +64,7 @@ jobs:
           cat > src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
               <application
                   android:allowBackup="false"
                   android:label="Outlaw Coast"
@@ -103,12 +104,15 @@ jobs:
           package com.outlawcoast.game;
 
           import android.app.Activity;
+          import android.opengl.GLSurfaceView;
           import android.os.Bundle;
           import android.view.View;
           import android.view.WindowManager;
+          import android.widget.FrameLayout;
 
           public class MainActivity extends Activity {
               GameView gv;
+              GLSurfaceView gl;
 
               @Override
               protected void onCreate(Bundle b) {
@@ -116,7 +120,15 @@ jobs:
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   hideBars();
                   gv = new GameView(this);
-                  setContentView(gv);
+                  gl = new GLSurfaceView(this);
+                  gl.setEGLContextClientVersion(2);
+                  gl.setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+                  gl.setRenderer(new Renderer3D(gv));
+                  gl.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+                  FrameLayout root = new FrameLayout(this);
+                  root.addView(gl);
+                  root.addView(gv);
+                  setContentView(root);
               }
 
               void hideBars() {
@@ -135,12 +147,13 @@ jobs:
               @Override
               protected void onResume() {
                   super.onResume();
-                  gv.resume();
+                  gl.onResume();
               }
 
               @Override
               protected void onPause() {
                   super.onPause();
+                  gl.onPause();
                   gv.pause();
               }
           }
@@ -158,13 +171,12 @@ jobs:
           import android.graphics.Shader;
           import android.graphics.Typeface;
           import android.view.MotionEvent;
-          import android.view.SurfaceHolder;
-          import android.view.SurfaceView;
+          import android.view.View;
           import java.util.ArrayList;
           import java.util.Iterator;
           import java.util.Random;
 
-          public class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
+          public class GameView extends View {
               static final int CELL = 300, N = 10;
               static final float[] CX = {0f, 4200f};
               static final float WW = 7200f, WH = 3000f;
@@ -198,64 +210,53 @@ jobs:
 
               volatile float sx, sy;
               volatile boolean fire, brake, enterEdge, startReq;
-              int stickId = -1;
+              int stickId = -1, camId = -1;
+              float lastCamX;
+              volatile float camYaw = 0f;
+              float ivx, ivy;
+              volatile boolean hudCar;
+              volatile float hudCarHp;
+              volatile int copN;
+              float[] copX = new float[64], copY = new float[64];
+              long lastNs = 0L;
               float ox, oy;
               int sw = 1280, sh = 720;
               float u;
               Paint p = new Paint();
               Typeface MONO_B = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
               DashPathEffect dash = new DashPathEffect(new float[]{22f, 22f}, 0f);
-              Thread th;
-              volatile boolean running;
               SharedPreferences prefs;
-              SurfaceHolder holder;
 
               public GameView(Context c) {
                   super(c);
-                  holder = getHolder();
-                  holder.addCallback(this);
                   u = c.getResources().getDisplayMetrics().density;
                   prefs = c.getSharedPreferences("oc", 0);
                   cash = prefs.getInt("cash", 500);
                   initWorld();
               }
 
-              public void surfaceCreated(SurfaceHolder h) {}
-              public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { sw = w; sh = hh; }
-              public void surfaceDestroyed(SurfaceHolder h) {}
-
-              public void resume() {
-                  if (running) return;
-                  running = true;
-                  th = new Thread(this);
-                  th.start();
-              }
-
-              public void pause() {
-                  running = false;
-                  try { if (th != null) th.join(); } catch (InterruptedException e) {}
-                  th = null;
-                  save();
-              }
-
               void save() { prefs.edit().putInt("cash", cash).apply(); }
 
-              public void run() {
-                  long last = System.nanoTime();
-                  while (running) {
-                      long now = System.nanoTime();
-                      float dt = Math.min(0.05f, (now - last) / 1e9f);
-                      last = now;
-                      update(dt);
-                      Canvas c = null;
-                      try {
-                          c = holder.lockCanvas();
-                          if (c != null) render(c);
-                      } finally {
-                          if (c != null) holder.unlockCanvasAndPost(c);
+              public void pause() { save(); }
+
+              @Override
+              protected void onSizeChanged(int w, int h, int ow, int oh) { sw = w; sh = h; }
+
+              public void step() {
+                  long now = System.nanoTime();
+                  float dt = lastNs == 0L ? 0.016f : Math.min(0.05f, (now - lastNs) / 1e9f);
+                  lastNs = now;
+                  update(dt);
+                  hudCar = car != null;
+                  hudCarHp = car != null ? car.hp : 0f;
+                  int n = 0;
+                  if (wanted > 0) {
+                      for (E e : ents) {
+                          if (e.alive && e.cop && e.kind == 0 && n < 64) { copX[n] = e.x; copY[n] = e.y; n++; }
                       }
-                      try { Thread.sleep(8); } catch (Exception ex) {}
                   }
+                  copN = n;
+                  postInvalidate();
               }
 
               // ---------- helpers ----------
@@ -490,7 +491,7 @@ jobs:
                       if (startReq) {
                           startReq = false;
                           state = 1;
-                          toast("Welcome to Barrawong. Find a yellow job marker.");
+                          toast("Welcome to Barrawong. Drag the right side to turn the camera. Find a yellow beacon.");
                       }
                       return;
                   }
@@ -506,6 +507,9 @@ jobs:
                       enterEdge = false;
                       toggleCar();
                   }
+                  float cyw = cs(camYaw), syw = sn(camYaw);
+                  ivx = sx * cyw - sy * syw;
+                  ivy = sx * syw + sy * cyw;
                   if (car == null) walk(dt, mag);
                   else drive(dt, mag);
                   if (car != null) { px = car.x; py = car.y; }
@@ -525,7 +529,7 @@ jobs:
 
               void walk(float dt, float mag) {
                   if (mag > 0.12f) {
-                      pang = (float) Math.atan2(sy, sx);
+                      pang = (float) Math.atan2(ivy, ivx);
                       float sp = 175f * Math.min(1f, mag) * (brake ? 1.6f : 1f);
                       float nx = px + cs(pang) * sp * dt, ny = py + sn(pang) * sp * dt;
                       if (!blocked(nx, py, 9f)) px = nx;
@@ -547,7 +551,7 @@ jobs:
                   E c = car;
                   float maxS = 400f;
                   if (mag > 0.15f) {
-                      float tg = (float) Math.atan2(sy, sx);
+                      float tg = (float) Math.atan2(ivy, ivx);
                       float diff = norm(tg - c.ang);
                       float rate = 3.2f * dt * Math.min(1f, 0.35f + Math.abs(c.spd) / 150f);
                       c.ang += Math.max(-rate, Math.min(rate, diff));
@@ -861,23 +865,31 @@ jobs:
                   if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
                       float x = e.getX(idx), y = e.getY(idx);
                       int id = e.getPointerId(idx);
-                      if (hit(x, y, enterX(), enterY(), enterR())) enterEdge = true;
-                      else if (x < sw * 0.45f && stickId < 0) {
+                      if (hit(x, y, enterX(), enterY(), enterR())) {
+                          enterEdge = true;
+                      } else if (hit(x, y, fireX(), fireY(), fireR()) || hit(x, y, brakeX(), brakeY(), brakeR())) {
+                          // button press, handled below
+                      } else if (x < sw * 0.45f && stickId < 0) {
                           stickId = id;
                           ox = x;
                           oy = y;
                           sx = 0f;
                           sy = 0f;
+                      } else if (x >= sw * 0.45f && camId < 0) {
+                          camId = id;
+                          lastCamX = x;
                       }
                   }
                   boolean up = act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_POINTER_UP;
                   if (up || act == MotionEvent.ACTION_CANCEL) {
                       int id = e.getPointerId(idx);
-                      if (id == stickId || act == MotionEvent.ACTION_CANCEL) {
+                      boolean all = act == MotionEvent.ACTION_CANCEL;
+                      if (id == stickId || all) {
                           stickId = -1;
                           sx = 0f;
                           sy = 0f;
                       }
+                      if (id == camId || all) camId = -1;
                   }
                   boolean f = false, b = false;
                   if (act != MotionEvent.ACTION_CANCEL) {
@@ -892,6 +904,9 @@ jobs:
                               if (d > r) { dx = dx / d * r; dy = dy / d * r; }
                               sx = dx / r;
                               sy = dy / r;
+                          } else if (id == camId) {
+                              camYaw += (x - lastCamX) * 0.006f;
+                              lastCamX = x;
                           } else {
                               if (hit(x, y, fireX(), fireY(), fireR())) f = true;
                               if (hit(x, y, brakeX(), brakeY(), brakeR())) b = true;
@@ -915,163 +930,13 @@ jobs:
                   c.drawText(s, x, y, p);
               }
 
-              void render(Canvas c) {
-                  int vw = c.getWidth(), vh = c.getHeight();
+              @Override
+              protected void onDraw(Canvas c) {
+                  int vw = getWidth(), vh = getHeight();
                   sw = vw;
                   sh = vh;
-                  c.drawColor(0xFF1B4F72);
                   if (state == 0) { drawTitle(c, vw, vh); return; }
-                  float tz = (car != null ? vw / 1300f : vw / 800f);
-                  zoom += (tz - zoom) * 0.08f;
-                  float z = zoom;
-                  float camX = px - vw / (2f * z), camY = py - vh / (2f * z);
-                  float x0 = camX, y0 = camY, x1 = camX + vw / z, y1 = camY + vh / z;
-                  c.save();
-                  c.scale(z, z);
-                  c.translate(-camX, -camY);
-                  p.setStyle(Paint.Style.FILL);
-                  p.setPathEffect(null);
-                  p.setShader(null);
-                  p.setColor(0xFFC8A06B);
-                  c.drawRect(0, 0, WW, WH, p);
-                  // outback decor
-                  int gx0 = Math.max(0, (int) (x0 / 150f)), gx1 = (int) (x1 / 150f);
-                  int gy0 = Math.max(0, (int) (y0 / 150f)), gy1 = Math.min(19, (int) (y1 / 150f));
-                  for (int gx = gx0; gx <= gx1; gx++) {
-                      float wx = gx * 150f + 75f;
-                      if (wx < 3000f || wx > 4200f) continue;
-                      for (int gy = gy0; gy <= gy1; gy++) {
-                          int h = hash(gx, gy + 5);
-                          float wy = gy * 150f + 20f + (h % 110);
-                          if (Math.abs(wy - 1500f) < 90f) continue;
-                          if (h % 3 == 0) {
-                              float tx0 = wx + (h >> 5) % 50;
-                              p.setColor(0xFF5B3A1E); c.drawRect(tx0 - 3, wy - 3, tx0 + 3, wy + 9, p);
-                              p.setColor(0xFF6B8E4E); c.drawRect(tx0 - 12, wy - 18, tx0 + 12, wy + 2, p);
-                              p.setColor(0xFF84A85F); c.drawRect(tx0 - 6, wy - 24, tx0 + 6, wy - 14, p);
-                          }
-                          else if (h % 3 == 1) { p.setColor(0xFF8A6A45); c.drawRect(wx - 8, wy - 8, wx + 8, wy + 8, p); p.setColor(0xFFA88A62); c.drawRect(wx - 8, wy - 8, wx, wy, p); }
-                      }
-                  }
-                  // highway
-                  p.setColor(0xFF3C3F44);
-                  c.drawRect(3000f, 1470f, 4200f, 1530f, p);
-                  p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeWidth(3f);
-                  p.setColor(0xFFE8D44D);
-                  p.setPathEffect(dash);
-                  c.drawLine(3000f, 1500f, 4200f, 1500f, p);
-                  p.setPathEffect(null);
-                  p.setStyle(Paint.Style.FILL);
-                  for (int ct = 0; ct < 2; ct++) {
-                      if (x1 < CX[ct] || x0 > CX[ct] + 3000f) continue;
-                      p.setColor(0xFF3C3F44);
-                      c.drawRect(CX[ct], 0f, CX[ct] + 3000f, WH, p);
-                      int cx0 = Math.max(0, (int) ((x0 - CX[ct]) / CELL)), cx1 = Math.min(N - 1, (int) ((x1 - CX[ct]) / CELL));
-                      int cy0 = Math.max(0, (int) (y0 / CELL)), cy1 = Math.min(N - 1, (int) (y1 / CELL));
-                      for (int ci = cx0; ci <= cx1; ci++) {
-                          for (int ri = cy0; ri <= cy1; ri++) {
-                              float bx = CX[ct] + ci * CELL, by = ri * CELL;
-                              int t = bType(ct, ci, ri);
-                              p.setColor(0xFF8F959B);
-                              c.drawRect(bx + 52, by + 52, bx + 248, by + 248, p);
-                              if (t == 0) {
-                                  p.setColor(0xFF4C9A58);
-                                  c.drawRect(bx + 60, by + 60, bx + 240, by + 240, p);
-                                  p.setColor(0xFF5BAA66);
-                                  for (int qi = 0; qi < 6; qi++) for (int qj = 0; qj < 6; qj++) if (((qi + qj) & 1) == 0) c.drawRect(bx + 60 + qi * 30, by + 60 + qj * 30, bx + 90 + qi * 30, by + 90 + qj * 30, p);
-                                  p.setColor(0xFF2F7A3E);
-                                  c.drawRect(bx + 96, by + 106, bx + 124, by + 134, p);
-                                  c.drawRect(bx + 174, by + 164, bx + 206, by + 196, p);
-                              } else {
-                                  int bc = (hash(ct * 31 + ci, ri + 977) >> 8) % 6;
-                                  float off = t * 5f;
-                                  p.setColor(0x66000000);
-                                  c.drawRect(bx + 75 + off, by + 75 + off, bx + 225 + off, by + 225 + off, p);
-                                  p.setColor(BCOL[bc]);
-                                  c.drawRect(bx + 75, by + 75, bx + 225, by + 225, p);
-                                  p.setColor(0x33000000);
-                                  c.drawRect(bx + 95, by + 95, bx + 205, by + 205, p);
-                                  p.setColor(0x55FFFFFF);
-                                  for (int wi = 0; wi < 5; wi++) for (int wj = 0; wj < 5; wj++) c.drawRect(bx + 82 + wi * 28, by + 82 + wj * 28, bx + 94 + wi * 28, by + 94 + wj * 28, p);
-                              }
-                          }
-                      }
-                      p.setStyle(Paint.Style.STROKE);
-                      p.setStrokeWidth(3f);
-                      p.setColor(0xFFE8D44D);
-                      p.setPathEffect(dash);
-                      int k0 = Math.max(0, (int) ((x0 - CX[ct]) / CELL)), k1 = Math.min(N, (int) ((x1 - CX[ct]) / CELL) + 1);
-                      for (int k = k0; k <= k1; k++) {
-                          float lx = CX[ct] + k * CELL;
-                          c.drawLine(lx, Math.max(0f, y0), lx, Math.min(WH, y1), p);
-                      }
-                      int r0 = Math.max(0, (int) (y0 / CELL)), r1 = Math.min(N, (int) (y1 / CELL) + 1);
-                      for (int k = r0; k <= r1; k++) {
-                          float ly = k * CELL;
-                          c.drawLine(Math.max(CX[ct], x0), ly, Math.min(CX[ct] + 3000f, x1), ly, p);
-                      }
-                      p.setPathEffect(null);
-                      p.setStyle(Paint.Style.FILL);
-                  }
-                  // job markers
-                  float pulse = 1f + 0.15f * sn(gameT * 5f);
-                  if (mType < 0) {
-                      for (int i = 0; i < 3; i++) {
-                          p.setColor(0x99FFD60A);
-                          c.drawRect(jobs[i][0] - 30f * pulse, jobs[i][1] - 30f * pulse, jobs[i][0] + 30f * pulse, jobs[i][1] + 30f * pulse, p);
-                          p.setColor(0xFFFFD60A);
-                          c.drawRect(jobs[i][0] - 14f, jobs[i][1] - 14f, jobs[i][0] + 14f, jobs[i][1] + 14f, p);
-                      }
-                  } else {
-                      p.setColor(0x9900E676);
-                      c.drawRect(mx - 36f * pulse, my - 36f * pulse, mx + 36f * pulse, my + 36f * pulse, p);
-                      p.setColor(0xFF00E676);
-                      c.drawRect(mx - 16f, my - 16f, mx + 16f, my + 16f, p);
-                  }
-                  // entities
-                  for (E e : ents) {
-                      if (!e.alive) continue;
-                      if (e.x < x0 - 60 || e.x > x1 + 60 || e.y < y0 - 60 || e.y > y1 + 60) continue;
-                      if (e.kind == 2) {
-                          p.setColor(e.color);
-                          c.drawRect(e.x - 5f, e.y - 6f, e.x + 5f, e.y + 6f, p);
-                          p.setColor(0xFFD9A066);
-                          c.drawRect(e.x - 3f, e.y - 3f, e.x + 3f, e.y + 3f, p);
-                      } else {
-                          drawCar(c, e);
-                      }
-                  }
-                  if (car == null) {
-                      p.setColor(0xFFFFFFFF);
-                      c.save();
-                      c.translate(px, py);
-                      c.rotate((float) Math.toDegrees(pang));
-                      p.setColor(0xFF3A86FF); c.drawRect(-5f, -8f, 5f, 8f, p);
-                      p.setColor(0xFFD9A066); c.drawRect(-4f, -4f, 4f, 4f, p);
-                      p.setColor(0xFF3A3A3A); c.drawRect(5f, 1f, 16f, 5f, p);
-                      p.setColor(0xFFE63946); c.drawRect(-5f, -8f, -2f, -5f, p);
-                      c.restore();
-                  }
-                  p.setColor(0xFFFFF176);
-                  for (float[] b : bullets) c.drawRect(b[0] - 3f, b[1] - 3f, b[0] + 3f, b[1] + 3f, p);
-                  for (float[] f : fx) {
-                      int al = (int) (200 * Math.max(0f, 1f - f[2] / 0.7f));
-                      p.setColor((al << 24) | 0xFF7A18);
-                      float rr = 8f + f[2] * 70f;
-                      c.drawRect(f[0] - rr, f[1] - rr, f[0] + rr, f[1] + rr, p);
-                      p.setColor((al << 24) | 0xFFD36B);
-                      c.drawRect(f[0] - rr * 0.5f, f[1] - rr * 0.5f, f[0] + rr * 0.5f, f[1] + rr * 0.5f, p);
-                  }
-                  c.restore();
-                  // night
                   float hours = (gameT * 0.04f) % 24f;
-                  float sun = cs((hours - 13f) / 24f * 6.2832f);
-                  float dk = cl((0.1f - sun) * 0.5f, 0f, 0.6f);
-                  if (dk > 0.01f) {
-                      p.setColor(((int) (dk * 255) << 24) | 0x050A28);
-                      c.drawRect(0, 0, vw, vh, p);
-                  }
                   drawHud(c, vw, vh, hours);
                   if (state == 2) overlay(c, vw, vh, "WASTED", 0x66B00020);
                   if (state == 3) overlay(c, vw, vh, "BUSTED", 0x661E3A8A);
@@ -1082,30 +947,6 @@ jobs:
                   p.setColor(col);
                   c.drawRect(0, 0, vw, vh, p);
                   tx(c, s, vw / 2f, vh / 2f + vh * 0.06f, vh * 0.18f, 0xFFFFFFFF, Paint.Align.CENTER, true);
-              }
-
-              void drawCar(Canvas c, E e) {
-                  c.save();
-                  c.translate(e.x, e.y);
-                  c.rotate((float) Math.toDegrees(e.ang));
-                  p.setStyle(Paint.Style.FILL);
-                  p.setColor(0x55000000);
-                  c.drawRect(-21f, -9f, 24f, 14f, p);
-                  p.setColor(e.color);
-                  c.drawRect(-22f, -11f, 22f, 11f, p);
-                  p.setColor(0xFF111111);
-                  c.drawRect(-18f, -13f, -8f, -9f, p); c.drawRect(8f, -13f, 18f, -9f, p);
-                  c.drawRect(-18f, 9f, -8f, 13f, p); c.drawRect(8f, 9f, 18f, 13f, p);
-                  p.setColor(0xCC9FD3FF);
-                  c.drawRect(2f, -8f, 12f, 8f, p);
-                  p.setColor(0x55000000);
-                  c.drawRect(-14f, -8f, -4f, 8f, p);
-                  if (e.cop) {
-                      boolean fl = ((int) (gameT * 6f) % 2) == 0;
-                      p.setColor(fl ? 0xFFFF2A2A : 0xFF2A6BFF);
-                      c.drawRect(-3f, -9f, 3f, 9f, p);
-                  }
-                  c.restore();
               }
 
               void dot(Canvas c, float mx0, float my0, float mw, float mh, float x, float y, float r, int col) {
@@ -1132,7 +973,7 @@ jobs:
                       dot(c, mx0, my0, mw, mh, mx, my, 3.5f * u, 0xFF00E676);
                   }
                   if (wanted > 0) {
-                      for (E e : ents) if (e.alive && e.cop && e.kind == 0) dot(c, mx0, my0, mw, mh, e.x, e.y, 2f * u, 0xFF4D7CFF);
+                      for (int ci = 0; ci < copN; ci++) dot(c, mx0, my0, mw, mh, copX[ci], copY[ci], 2f * u, 0xFF4D7CFF);
                   }
                   dot(c, mx0, my0, mw, mh, px, py, 3.2f * u, 0xFFFFFFFF);
                   dot(c, mx0, my0, mw, mh, px, py, 1.6f * u, 0xFFE63946);
@@ -1142,11 +983,11 @@ jobs:
                   c.drawRect(mx0, by, mx0 + mw, by + 9f * u, p);
                   p.setColor(0xFF43A047);
                   c.drawRect(mx0, by, mx0 + mw * cl(php / 100f, 0f, 1f), by + 9f * u, p);
-                  if (car != null) {
+                  if (hudCar) {
                       p.setColor(0x88000000);
                       c.drawRect(mx0, by + 13f * u, mx0 + mw, by + 22f * u, p);
                       p.setColor(0xFFFB8C00);
-                      c.drawRect(mx0, by + 13f * u, mx0 + mw * cl(car.hp / 100f, 0f, 1f), by + 22f * u, p);
+                      c.drawRect(mx0, by + 13f * u, mx0 + mw * cl(hudCarHp / 100f, 0f, 1f), by + 22f * u, p);
                   }
                   // cash and wanted
                   tx(c, "$" + cash, vw - 16f * u, 34f * u, 26f * u, 0xFFFFFFFF, Paint.Align.RIGHT, true);
@@ -1184,8 +1025,8 @@ jobs:
                   p.setColor(0x55FFFFFF);
                   c.drawRect(scx + sx * 60f * u - 26f * u, scy + sy * 60f * u - 26f * u, scx + sx * 60f * u + 26f * u, scy + sy * 60f * u + 26f * u, p);
                   btn(c, fireX(), fireY(), fireR(), "FIRE", fire, 0xFFE63946);
-                  btn(c, enterX(), enterY(), enterR(), car == null ? "ENTER" : "EXIT", false, 0xFF3A86FF);
-                  btn(c, brakeX(), brakeY(), brakeR(), car == null ? "RUN" : "BRAKE", brake, 0xFFFB8C00);
+                  btn(c, enterX(), enterY(), enterR(), !hudCar ? "ENTER" : "EXIT", false, 0xFF3A86FF);
+                  btn(c, brakeX(), brakeY(), brakeR(), !hudCar ? "RUN" : "BRAKE", brake, 0xFFFB8C00);
               }
 
               void btn(Canvas c, float x, float y, float r, String s, boolean on, int col) {
@@ -1215,6 +1056,308 @@ jobs:
                   if (bl) tx(c, "TAP TO START", vw / 2f, vh * 0.56f, vh * 0.06f, 0xFFFFFFFF, Paint.Align.CENTER, true);
               }
           }
+          EOF
+
+          cat > src/main/java/com/outlawcoast/game/Renderer3D.java <<'EOF'
+          package com.outlawcoast.game;
+
+          import android.opengl.GLES20;
+          import android.opengl.GLSurfaceView;
+          import android.opengl.Matrix;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
+          import java.nio.FloatBuffer;
+          import javax.microedition.khronos.egl.EGLConfig;
+          import javax.microedition.khronos.opengles.GL10;
+
+          public class Renderer3D implements GLSurfaceView.Renderer {
+              static final int MAXV = 160000;
+              static final float R = 1100f;
+              final GameView g;
+              final float[] arr = new float[MAXV * 7];
+              FloatBuffer fb;
+              int nv;
+              int prog, aPos, aCol, uMvp, uFog, uLight;
+              final float[] proj = new float[16];
+              final float[] view = new float[16];
+              final float[] mvp = new float[16];
+              float aspect = 1.78f, camD = 240f;
+
+              static final String VS =
+                  "uniform mat4 u_mvp;" +
+                  "attribute vec3 a_pos;" +
+                  "attribute vec4 a_col;" +
+                  "varying vec4 v_col;" +
+                  "varying float v_d;" +
+                  "void main(){ gl_Position = u_mvp * vec4(a_pos, 1.0); v_col = a_col; v_d = gl_Position.w; }";
+              static final String FS =
+                  "precision mediump float;" +
+                  "uniform vec3 u_fog;" +
+                  "uniform float u_light;" +
+                  "varying vec4 v_col;" +
+                  "varying float v_d;" +
+                  "void main(){ float f = clamp((v_d - 900.0) / 1500.0, 0.0, 1.0);" +
+                  " vec3 c = v_col.rgb * u_light; gl_FragColor = vec4(mix(c, u_fog, f), 1.0); }";
+
+              Renderer3D(GameView gv) { g = gv; }
+
+              int shader(int type, String src) {
+                  int s = GLES20.glCreateShader(type);
+                  GLES20.glShaderSource(s, src);
+                  GLES20.glCompileShader(s);
+                  return s;
+              }
+
+              public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
+                  fb = ByteBuffer.allocateDirect(MAXV * 7 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+                  prog = GLES20.glCreateProgram();
+                  GLES20.glAttachShader(prog, shader(GLES20.GL_VERTEX_SHADER, VS));
+                  GLES20.glAttachShader(prog, shader(GLES20.GL_FRAGMENT_SHADER, FS));
+                  GLES20.glLinkProgram(prog);
+                  aPos = GLES20.glGetAttribLocation(prog, "a_pos");
+                  aCol = GLES20.glGetAttribLocation(prog, "a_col");
+                  uMvp = GLES20.glGetUniformLocation(prog, "u_mvp");
+                  uFog = GLES20.glGetUniformLocation(prog, "u_fog");
+                  uLight = GLES20.glGetUniformLocation(prog, "u_light");
+                  GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+              }
+
+              public void onSurfaceChanged(GL10 gl, int w, int h) {
+                  GLES20.glViewport(0, 0, w, h);
+                  aspect = w / (float) Math.max(1, h);
+              }
+
+              // ---------- geometry ----------
+              void v(float x, float y, float z, int c, float m) {
+                  int i = nv * 7;
+                  arr[i] = x;
+                  arr[i + 1] = y;
+                  arr[i + 2] = z;
+                  arr[i + 3] = ((c >> 16) & 255) / 255f * m;
+                  arr[i + 4] = ((c >> 8) & 255) / 255f * m;
+                  arr[i + 5] = (c & 255) / 255f * m;
+                  arr[i + 6] = 1f;
+                  nv++;
+              }
+
+              void q(float x1, float y1, float z1, float x2, float y2, float z2,
+                     float x3, float y3, float z3, float x4, float y4, float z4, int c, float m) {
+                  v(x1, y1, z1, c, m);
+                  v(x2, y2, z2, c, m);
+                  v(x3, y3, z3, c, m);
+                  v(x1, y1, z1, c, m);
+                  v(x3, y3, z3, c, m);
+                  v(x4, y4, z4, c, m);
+              }
+
+              void flat(float x0, float z0, float x1, float z1, float y, int c) {
+                  if (nv + 6 > MAXV) return;
+                  q(x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1, c, 1f);
+              }
+
+              // box centred at (cx,cz), base height by, half sizes hx (forward) / hz (side), height h, rotated by ang
+              void box(float cx, float by, float cz, float hx, float h, float hz, float ang, int c) {
+                  if (nv + 30 > MAXV) return;
+                  float ca = (float) Math.cos(ang), sa = (float) Math.sin(ang);
+                  float fx = ca * hx, fz = sa * hx, sx = -sa * hz, sz = ca * hz;
+                  float ax = cx - fx - sx, az = cz - fz - sz;
+                  float bx = cx + fx - sx, bz = cz + fz - sz;
+                  float ex = cx + fx + sx, ez = cz + fz + sz;
+                  float dx = cx - fx + sx, dz = cz - fz + sz;
+                  float y0 = by, y1 = by + h;
+                  q(ax, y1, az, bx, y1, bz, ex, y1, ez, dx, y1, dz, c, 1.0f);
+                  q(ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y1, az, c, 0.80f);
+                  q(bx, y0, bz, ex, y0, ez, ex, y1, ez, bx, y1, bz, c, 0.65f);
+                  q(ex, y0, ez, dx, y0, dz, dx, y1, dz, ex, y1, ez, c, 0.72f);
+                  q(dx, y0, dz, ax, y0, az, ax, y1, az, dx, y1, dz, c, 0.55f);
+              }
+
+              void human(float x, float z, float ang, int shirt, int skin, int pants, boolean gun) {
+                  box(x, 0f, z, 2.5f, 9f, 4.5f, ang, pants);
+                  box(x, 9f, z, 3f, 9f, 6f, ang, shirt);
+                  box(x, 18f, z, 3.2f, 6.4f, 3.2f, ang, skin);
+                  if (gun) {
+                      float ca = (float) Math.cos(ang), sa = (float) Math.sin(ang);
+                      box(x + ca * 9f, 11f, z + sa * 9f, 6f, 2.5f, 1.6f, ang, 0xFF2B2B2B);
+                  }
+              }
+
+              void car(GameView.E e) {
+                  float a = e.ang, ca = (float) Math.cos(a), sa = (float) Math.sin(a);
+                  box(e.x, 3f, e.y, 22f, 8f, 11f, a, e.color);
+                  box(e.x - ca * 3f, 11f, e.y - sa * 3f, 11f, 7f, 9f, a, 0xFF2A3F55);
+                  float[] fo = {14f, -14f};
+                  float[] so = {-12f, 12f};
+                  for (float f : fo) {
+                      for (float s : so) {
+                          box(e.x + ca * f - sa * s, 0f, e.y + sa * f + ca * s, 4.5f, 7f, 2f, a, 0xFF111111);
+                      }
+                  }
+                  if (e.cop) {
+                      boolean fl = ((int) (g.gameT * 6f) % 2) == 0;
+                      box(e.x - ca * 3f + sa * 4f, 18f, e.y - sa * 3f - ca * 4f, 3f, 3f, 3f, a, fl ? 0xFFFF2A2A : 0xFF2A6BFF);
+                      box(e.x - ca * 3f - sa * 4f, 18f, e.y - sa * 3f + ca * 4f, 3f, 3f, 3f, a, fl ? 0xFF2A6BFF : 0xFFFF2A2A);
+                  }
+              }
+
+              void tree(float x, float z) {
+                  box(x, 2f, z, 3f, 12f, 3f, 0f, 0xFF5B3A1E);
+                  box(x, 12f, z, 11f, 12f, 11f, 0f, 0xFF3F7F3B);
+                  box(x, 24f, z, 6f, 8f, 6f, 0f, 0xFF5A9E4F);
+              }
+
+              void beacon(float x, float z, int col) {
+                  float t = g.gameT;
+                  box(x, 0f, z, 5f, 110f, 5f, 0f, col);
+                  box(x, 112f + 6f * (float) Math.sin(t * 3f), z, 11f, 22f, 11f, t * 2f, col);
+              }
+
+              // ---------- scene ----------
+              void scene() {
+                  float px = g.px, py = g.py;
+                  float W = GameView.WW, H = GameView.WH;
+                  int CELL = GameView.CELL, N = GameView.N;
+                  box(W / 2f, -4f, H / 2f, 7000f, 3.5f, 7000f, 0f, 0xFF1B6FA8);
+                  box(W / 2f, -4f, H / 2f, W / 2f, 4f, H / 2f, 0f, 0xFFC8A06B);
+
+                  // outback decoration
+                  int gx0 = Math.max(20, (int) ((px - R) / 150f)), gx1 = Math.min(27, (int) ((px + R) / 150f));
+                  int gy0 = Math.max(0, (int) ((py - R) / 150f)), gy1 = Math.min(19, (int) ((py + R) / 150f));
+                  for (int gx = gx0; gx <= gx1; gx++) {
+                      float wx = gx * 150f + 75f;
+                      for (int gy = gy0; gy <= gy1; gy++) {
+                          int h = GameView.hash(gx, gy + 5);
+                          float wy = gy * 150f + 20f + (h % 110);
+                          if (Math.abs(wy - 1500f) < 90f) continue;
+                          if (h % 3 == 0) tree(wx + (h >> 5) % 50, wy);
+                          else if (h % 3 == 1) {
+                              box(wx, 0f, wy, 8f, 10f, 8f, 0f, 0xFF8A6A45);
+                              box(wx + 3f, 10f, wy, 5f, 4f, 5f, 0f, 0xFFA88A62);
+                          }
+                      }
+                  }
+
+                  // highway
+                  box(3600f, 0f, 1500f, 600f, 0.6f, 30f, 0f, 0xFF3C3F44);
+                  float hs = (float) Math.floor(Math.max(3000f, px - R) / 44f) * 44f;
+                  for (float xx = hs; xx < Math.min(4200f, px + R); xx += 44f) {
+                      if (xx < 3000f) continue;
+                      flat(xx, 1498.5f, xx + 22f, 1501.5f, 0.75f, 0xFFE8D44D);
+                  }
+
+                  // cities
+                  for (int ct = 0; ct < 2; ct++) {
+                      float x0c = GameView.CX[ct];
+                      if (px + R < x0c || px - R > x0c + 3000f) continue;
+                      box(x0c + 1500f, 0f, 1500f, 1500f, 0.6f, 1500f, 0f, 0xFF3C3F44);
+                      int c0 = Math.max(0, (int) ((px - R - x0c) / CELL)), c1 = Math.min(N - 1, (int) ((px + R - x0c) / CELL));
+                      int r0 = Math.max(0, (int) ((py - R) / CELL)), r1 = Math.min(N - 1, (int) ((py + R) / CELL));
+                      for (int ci = c0; ci <= c1; ci++) {
+                          for (int ri = r0; ri <= r1; ri++) {
+                              float bx = x0c + ci * CELL, by = ri * CELL;
+                              int t = g.bType(ct, ci, ri);
+                              box(bx + 150f, 0.6f, by + 150f, 98f, 1.4f, 98f, 0f, 0xFF8F959B);
+                              if (t == 0) {
+                                  box(bx + 150f, 2f, by + 150f, 90f, 0.8f, 90f, 0f, 0xFF4C9A58);
+                                  tree(bx + 110f, by + 120f);
+                                  tree(bx + 190f, by + 180f);
+                              } else {
+                                  int bc = (GameView.hash(ct * 31 + ci, ri + 977) >> 8) % 6;
+                                  float bh = t == 1 ? 46f : (t == 2 ? 80f : 120f);
+                                  box(bx + 150f, 2f, by + 150f, 75f, bh, 75f, 0f, GameView.BCOL[bc]);
+                                  for (float yy = 12f; yy < bh - 6f; yy += 22f) {
+                                      box(bx + 150f, 2f + yy, by + 150f, 75.6f, 8f, 75.6f, 0f, 0xFF2B3A55);
+                                  }
+                                  box(bx + 150f, 2f + bh, by + 150f, 80f, 5f, 80f, 0f, 0xFF55595E);
+                              }
+                          }
+                      }
+                      // lane markings
+                      int k0 = Math.max(0, (int) ((px - R - x0c) / CELL)), k1 = Math.min(N, (int) ((px + R - x0c) / CELL) + 1);
+                      float ys = (float) Math.floor(Math.max(0f, py - R) / 44f) * 44f;
+                      for (int k = k0; k <= k1; k++) {
+                          float lx = x0c + k * CELL;
+                          for (float yy = ys; yy < Math.min(H, py + R); yy += 44f) {
+                              flat(lx - 1.5f, yy, lx + 1.5f, yy + 22f, 0.75f, 0xFFE8D44D);
+                          }
+                      }
+                      int q0 = Math.max(0, (int) ((py - R) / CELL)), q1 = Math.min(N, (int) ((py + R) / CELL) + 1);
+                      float xs = (float) Math.floor(Math.max(x0c, px - R) / 44f) * 44f;
+                      for (int k = q0; k <= q1; k++) {
+                          float lz = k * CELL;
+                          for (float xx = xs; xx < Math.min(x0c + 3000f, px + R); xx += 44f) {
+                              if (xx < x0c) continue;
+                              flat(xx, lz - 1.5f, xx + 22f, lz + 1.5f, 0.75f, 0xFFE8D44D);
+                          }
+                      }
+                  }
+
+                  // job / mission beacons
+                  if (g.mType < 0) {
+                      for (int i = 0; i < 3; i++) beacon(g.jobs[i][0], g.jobs[i][1], 0xFFFFD60A);
+                  } else {
+                      beacon(g.mx, g.my, 0xFF00E676);
+                  }
+
+                  // people and vehicles
+                  for (GameView.E e : g.ents) {
+                      if (!e.alive) continue;
+                      if (Math.abs(e.x - px) > R || Math.abs(e.y - py) > R) continue;
+                      if (e.kind == 2) human(e.x, e.y, e.dir * 1.5708f, e.color, 0xFFD9A066, 0xFF334155, false);
+                      else car(e);
+                  }
+                  if (g.car == null) human(px, py, g.pang, 0xFF3A86FF, 0xFFD9A066, 0xFF2B2B2B, true);
+
+                  for (float[] b : g.bullets) box(b[0], 14f, b[1], 2.5f, 5f, 2.5f, 0f, 0xFFFFF176);
+                  for (float[] f : g.fx) {
+                      float rr = 6f + f[2] * 60f;
+                      box(f[0], 2f, f[1], rr, rr * 1.4f, rr, f[2] * 4f, 0xFFFF7A18);
+                      box(f[0], 4f, f[1], rr * 0.55f, rr * 1.8f, rr * 0.55f, 0f, 0xFFFFD36B);
+                  }
+              }
+
+              public void onDrawFrame(GL10 gl) {
+                  if (g.state == 0) g.camYaw += 0.004f;
+                  g.step();
+                  float hours = (g.gameT * 0.04f) % 24f;
+                  float sun = (float) Math.cos((hours - 13f) / 24f * 6.2832f);
+                  float dk = Math.max(0f, Math.min(0.6f, (0.1f - sun) * 0.5f));
+                  float n = dk / 0.6f;
+                  float sr = 0.53f * (1f - n) + 0.03f * n;
+                  float sg = 0.78f * (1f - n) + 0.05f * n;
+                  float sb = 0.95f * (1f - n) + 0.14f * n;
+                  GLES20.glClearColor(sr, sg, sb, 1f);
+                  GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+
+                  nv = 0;
+                  scene();
+
+                  float yaw = g.camYaw;
+                  float s = (float) Math.sin(yaw), c = (float) Math.cos(yaw);
+                  float tgt = g.car != null ? 340f : 240f;
+                  camD += (tgt - camD) * 0.06f;
+                  float ex = g.px - s * camD, ez = g.py + c * camD, ey = camD * 1.2f;
+                  Matrix.setLookAtM(view, 0, ex, ey, ez, g.px, 6f, g.py, 0f, 1f, 0f);
+                  Matrix.perspectiveM(proj, 0, 60f, aspect, 5f, 3500f);
+                  Matrix.multiplyMM(mvp, 0, proj, 0, view, 0);
+
+                  GLES20.glUseProgram(prog);
+                  GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+                  GLES20.glUniform3f(uFog, sr, sg, sb);
+                  GLES20.glUniform1f(uLight, 1f - dk * 1.1f);
+
+                  fb.clear();
+                  fb.put(arr, 0, nv * 7);
+                  fb.position(0);
+                  GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 28, fb);
+                  GLES20.glEnableVertexAttribArray(aPos);
+                  fb.position(3);
+                  GLES20.glVertexAttribPointer(aCol, 4, GLES20.GL_FLOAT, false, 28, fb);
+                  GLES20.glEnableVertexAttribArray(aCol);
+                  GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, nv);
+              }
+          }
+
           EOF
 
       - name: Build debug APK (log is captured)
